@@ -3,15 +3,15 @@
 #include "r3d.h"
 #include "fastmath.h"
 
-r3_t r3;
+r3_t eng;
 #define CX 119.5f
 #define CY 119.5f
 #define SUB 8                            /* pixels between true perspective points */
 
 static inline int iceil(float x) { int i = (int)x; return (float)i < x ? i + 1 : i; }
 static inline uint16_t sw(uint32_t c) { return (uint16_t)(((c >> 8) & 255u) | ((c & 255u) << 8)); }
-static inline v3 view_dir(v3 p) { return v3_(vdot(p, r3.r), vdot(p, r3.u), vdot(p, r3.d)); }
-static inline v3 view(v3 p) { return view_dir(vsub(p, r3.pos)); }
+static inline v3 view_dir(v3 p) { return v3_(vdot(p, eng.r), vdot(p, eng.u), vdot(p, eng.d)); }
+static inline v3 view(v3 p) { return view_dir(vsub(p, eng.pos)); }
 static inline float ax(v3 v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; }
 
 /* the light levels' dither: d << 24 | 2d << 8, added to W 8.8 << 16 | C 8.8 */
@@ -23,13 +23,13 @@ static const int32_t DU[2][2] = {{0x4000, 0x8000}, {0xC000, 0x0000}}, DV[2][2] =
 
 void r3_zclear(void)
 {
-    uint32_t *p = (uint32_t *)(void *)r3.zb, *e = p + SCR * SCR / 2;
+    uint32_t *p = (uint32_t *)(void *)eng.zb, *e = p + SCR * SCR / 2;
     while (p < e) {
         p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0;
         p[4] = 0; p[5] = 0; p[6] = 0; p[7] = 0;
         p += 8;
     }
-    r3.drawn = r3.pixels = 0;
+    eng.drawn = eng.pixels = 0;
 }
 
 /* ------------------------------------------------- a convex outline's rows --- */
@@ -102,8 +102,8 @@ static inline uint32_t light_at(const uint16_t *lm, int lw, int lh, float s, flo
     a = spread(lm[0]) * (uint32_t)(16 - fs) + spread(lm[1]) * (uint32_t)fs;
     b = spread(lm[lw]) * (uint32_t)(16 - fs) + spread(lm[lw + 1]) * (uint32_t)fs;
     p = a * (uint32_t)(16 - ft) + b * (uint32_t)ft;
-    if (r3.flick != 256u)
-        p = (((p >> 16) * r3.flick >> 8) << 16) | (p & 0xFFFFu);
+    if (eng.flick != 256u)
+        p = (((p >> 16) * eng.flick >> 8) << 16) | (p & 0xFFFFu);
     return p;
 }
 
@@ -124,13 +124,13 @@ static inline uint32_t light_at(const uint16_t *lm, int lw, int lh, float s, flo
 
 static void quad(const face_t *q, v3 o)  /* o: its corner in view space */
 {
-    const uint8_t *tex = r3.tex + (uint32_t)q->tex * TEX_BYTES;
-    const uint16_t *lut = r3.lut, *lm = r3.lm + q->lm;
+    const uint8_t *tex = eng.tex + (uint32_t)q->tex * TEX_BYTES;
+    const uint16_t *lut = eng.lut, *lm = eng.lm + q->lm;
     v3 a, b, p[4], n1, ns, nt;
     float det, iz_x, iz_y, iz_0, s_x, s_y, s_0, t_x, t_y, t_0, k = 1.0f / FOCAL;
-    int y, step = r3.fast ? 2 : 1, lw = q->lw, lh = q->lh;
-    a = v3_(ax(r3.r, q->au) * q->a, ax(r3.u, q->au) * q->a, ax(r3.d, q->au) * q->a);
-    b = v3_(ax(r3.r, q->av) * q->b, ax(r3.u, q->av) * q->b, ax(r3.d, q->av) * q->b);
+    int y, step = eng.fast ? 2 : 1, lw = q->lw, lh = q->lh;
+    a = v3_(ax(eng.r, q->au) * q->a, ax(eng.u, q->au) * q->a, ax(eng.d, q->au) * q->a);
+    b = v3_(ax(eng.r, q->av) * q->b, ax(eng.u, q->av) * q->b, ax(eng.d, q->av) * q->b);
     p[0] = o;
     p[1] = vadd(o, a);
     p[2] = vadd(p[1], b);
@@ -148,17 +148,17 @@ static void quad(const face_t *q, v3 o)  /* o: its corner in view space */
     iz_x = n1.x * det * k; iz_y = -n1.y * det * k; iz_0 = n1.z * det - iz_x * CX - iz_y * CY;
     s_x = ns.x * det * k;  s_y = -ns.y * det * k;  s_0 = ns.z * det - s_x * CX - s_y * CY;
     t_x = nt.x * det * k;  t_y = -nt.y * det * k;  t_0 = nt.z * det - t_x * CX - t_y * CY;
-    r3.drawn++;
+    eng.drawn++;
     for (y = step == 2 ? (ry0 + 1) & ~1 : ry0; y < ry1; y += step) {
         int x = xl[y], xe = xr[y];
-        uint16_t *fb = r3.fb + y * SCR, *zb = r3.zb + y * SCR;
+        uint16_t *fb = eng.fb + y * SCR, *zb = eng.zb + y * SCR;
         const uint32_t *dl = DITH[y >> (step - 1) & 3];
         const int32_t *du1 = DU[y >> (step - 1) & 1], *dv1 = DV[y >> (step - 1) & 1];
         float iz, sz, tz, z, s, t, fu, fv;
         uint32_t l;
         if (x >= xe)
             continue;
-        r3.pixels += (uint32_t)(xe - x);
+        eng.pixels += (uint32_t)(xe - x);
         iz = iz_0 + iz_x * (float)x + iz_y * (float)y;
         sz = s_0 + s_x * (float)x + s_y * (float)y;
         tz = t_0 + t_x * (float)x + t_y * (float)y;
@@ -227,13 +227,13 @@ void r3_quads(const face_t *qs, int nq)
     int i, j, n = 0, gap;
     for (i = 0; i < nq; i++) {
         const face_t *q = &qs[i];
-        float s = ax(r3.pos, q->an) - q->o[q->an], zmin, zmax, w, h;
+        float s = ax(eng.pos, q->an) - q->o[q->an], zmin, zmax, w, h;
         v3 o, a, b, c;
         if (q->neg ? s >= 0.0f : s <= 0.0f)
             continue;                                    /* seen from behind */
         o = view(v3_(q->o[0], q->o[1], q->o[2]));
-        a = v3_(ax(r3.r, q->au) * q->a, ax(r3.u, q->au) * q->a, ax(r3.d, q->au) * q->a);
-        b = v3_(ax(r3.r, q->av) * q->b, ax(r3.u, q->av) * q->b, ax(r3.d, q->av) * q->b);
+        a = v3_(ax(eng.r, q->au) * q->a, ax(eng.u, q->au) * q->a, ax(eng.d, q->au) * q->a);
+        b = v3_(ax(eng.r, q->av) * q->b, ax(eng.u, q->av) * q->b, ax(eng.d, q->av) * q->b);
         zmin = o.z + fm_minf(a.z, 0.0f) + fm_minf(b.z, 0.0f);
         zmax = o.z + fm_maxf(a.z, 0.0f) + fm_maxf(b.z, 0.0f);
         if (zmax < NEARZ)
@@ -286,7 +286,7 @@ void r3_ellipsoid(v3 cw, v3 w1, v3 w2, v3 w3, const uint8_t *tex, int map, const
 {
     v3 c = view(cw), a[3], ld, cd;
     float sxx = 0, sxy = 0, syy = 0, q[6] = {0, 0, 0, 0, 0, 0}, e2[3], k, ik, hy, det, ox, oy, iz0;
-    int i, y, y0, y1, step = r3.fast ? 2 : 1;
+    int i, y, y0, y1, step = eng.fast ? 2 : 1;
     if (c.z < 0.35f)
         return;
     k = FOCAL / c.z;
@@ -323,7 +323,7 @@ void r3_ellipsoid(v3 cw, v3 w1, v3 w2, v3 w3, const uint8_t *tex, int map, const
     for (y = y0; y < y1; y += step) {
         float py = (oy - (float)y) * ik, h = 1.0f - py * py / syy, mid, half;
         int x, x0, x1;
-        uint16_t *fb = r3.fb + y * SCR, *zb = r3.zb + y * SCR;
+        uint16_t *fb = eng.fb + y * SCR, *zb = eng.zb + y * SCR;
         const uint32_t *dl = DITH[y >> (step - 1) & 3];
         if (h <= 0.0f)
             continue;
@@ -369,7 +369,7 @@ void r3_ellipsoid(v3 cw, v3 w1, v3 w2, v3 w3, const uint8_t *tex, int map, const
                     lc = lt->c * (0.45f + 0.6f * fm_maxf(lc, 0.0f)) + 40.0f * rim * rim;
                     tl = ((uint32_t)(int)(fm_minf(lw, 240.0f) * 256.0f) << 16 | (uint32_t)(int)(fm_minf(lc, 224.0f) * 256.0f)) + dl[x & 3];
                 }
-                fb[x] = r3.lut[((tl >> 19) & 0x1E00u) | ((tl >> 7) & 0x1C0u) | tx];
+                fb[x] = eng.lut[((tl >> 19) & 0x1E00u) | ((tl >> 7) & 0x1C0u) | tx];
             }
         }
     }
@@ -380,7 +380,7 @@ void r3_shadow(const v3 *w, int n)
 {
     v3 p[8], nn;
     float det, zx, zy, z0;
-    int i, y, step = r3.fast ? 2 : 1;
+    int i, y, step = eng.fast ? 2 : 1;
     for (i = 0; i < n; i++)
         p[i] = view(w[i]);
     if (!outline(p, n))
@@ -394,7 +394,7 @@ void r3_shadow(const v3 *w, int n)
     zy = -nn.y * det / FOCAL;
     z0 = nn.z * det - zx * CX - zy * CY;
     for (y = step == 2 ? (ry0 + 1) & ~1 : ry0; y < ry1; y += step) {
-        uint16_t *fb = r3.fb + y * SCR, *zb = r3.zb + y * SCR;
+        uint16_t *fb = eng.fb + y * SCR, *zb = eng.zb + y * SCR;
         float z = z0 + zx * (float)xl[y] + zy * (float)y;
         for (int x = xl[y]; x < xr[y]; x++, z += zx) {
             int32_t zi = (int32_t)z, e = zi - zb[x], tol = 5 + (zi >> 6);
@@ -456,30 +456,30 @@ void r3_line(v3 wa, v3 wb, uint32_t add)
         int xi = (int)(x + 0.5f), yi = (int)(y + 0.5f);
         if (x < 0.0f || y < 0.0f || xi >= SCR || yi >= SCR)
             continue;
-        if (r3.fast) yi &= ~1;
-        if (z >= (float)r3.zb[yi * SCR + xi])
-            add_px(&r3.fb[yi * SCR + xi], add);
+        if (eng.fast) yi &= ~1;
+        if (z >= (float)eng.zb[yi * SCR + xi])
+            add_px(&eng.fb[yi * SCR + xi], add);
     }
 }
 
 void r3_dot(v3 w, uint32_t add)
 {
-    float x, y, z = vdot(vsub(w, r3.pos), r3.d);
+    float x, y, z = vdot(vsub(w, eng.pos), eng.d);
     int xi, yi;
     if (z < 0.5f || !r3_project(w, &x, &y) || x < 0.0f || y < 0.0f || x >= SCR - 1.0f || y >= SCR - 1.0f)
         return;
     xi = (int)x;
-    yi = r3.fast ? (int)y & ~1 : (int)y;
-    if (ZK / z > (float)r3.zb[yi * SCR + xi]) {
-        add_px(&r3.fb[yi * SCR + xi], add);
-        if (z < 9.0f) add_px(&r3.fb[yi * SCR + xi + 1], add);
+    yi = eng.fast ? (int)y & ~1 : (int)y;
+    if (ZK / z > (float)eng.zb[yi * SCR + xi]) {
+        add_px(&eng.fb[yi * SCR + xi], add);
+        if (z < 9.0f) add_px(&eng.fb[yi * SCR + xi + 1], add);
     }
 }
 
 void r3_glow(v3 w, float radius, uint32_t add)           /* a soft disc of light over what lies behind it */
 {
-    float x, y, z = vdot(vsub(w, r3.pos), r3.d), rp;
-    int x0, x1, y0, y1, yi, step = r3.fast ? 2 : 1, r2, cx, cy;
+    float x, y, z = vdot(vsub(w, eng.pos), eng.d), rp;
+    int x0, x1, y0, y1, yi, step = eng.fast ? 2 : 1, r2, cx, cy;
     uint32_t zv, r = add >> 11, g = (add >> 5) & 63u, b = add & 31u, inv;
     if (z < 0.6f || !r3_project(w, &x, &y))
         return;
@@ -497,7 +497,7 @@ void r3_glow(v3 w, float radius, uint32_t add)           /* a soft disc of light
     if (step == 2) y0 = (y0 + 1) & ~1;
     zv = (uint32_t)(ZK / (z + radius * 0.3f));
     for (yi = y0; yi < y1; yi += step) {
-        uint16_t *fb = r3.fb + yi * SCR, *zb = r3.zb + yi * SCR;
+        uint16_t *fb = eng.fb + yi * SCR, *zb = eng.zb + yi * SCR;
         for (int xi = x0; xi < x1; xi++) {
             int d2 = (xi - cx) * (xi - cx) + (yi - cy) * (yi - cy);
             uint32_t f, dd;

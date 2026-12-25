@@ -47,7 +47,7 @@ typedef struct {
     uint8_t fast;                        /* every other row, doubled */
     uint32_t drawn, pixels;              /* counted, for the numbers on the screen */
 } r3_t;
-extern r3_t r3;
+extern r3_t eng;                         /* (never name a variable like a register, r3 or sp: the FM-1's assembler takes it for one) */
 
 #define TEX_BYTES (4096u + 1024u + 256u)
 void r3_zclear(void);

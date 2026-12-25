@@ -7,7 +7,7 @@
 #include <string.h>
 #include "../room.h"
 
-r3_t r3;
+r3_t eng;
 static uint32_t rs = 12345;
 #pragma omp threadprivate(rs)
 static float rnd(void) { rs = rs * 1664525u + 1013904223u; return (float)(rs >> 8) / 16777216.0f; }

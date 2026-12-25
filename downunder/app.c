@@ -7,9 +7,11 @@
 #include "room.h"
 #include "assets.h"
 
-static uint16_t zbuf[SCR * SCR] PLAT_POOL;
-static uint8_t textures[NTEX * TEX_BYTES] PLAT_POOL;
-static uint16_t lightmap[ASSET_LUX] PLAT_POOL;
+/* (whole words, on whole-word addresses: the FM-1 stops at a 32-bit read or write off one) */
+#define WORDS __attribute__((aligned(4)))
+static uint16_t zbuf[SCR * SCR] WORDS PLAT_POOL;
+static uint8_t textures[NTEX * TEX_BYTES] WORDS PLAT_POOL;
+static uint16_t lightmap[(ASSET_LUX + 1) & ~1] WORDS PLAT_POOL;
 static uint16_t lut[16 * 8 * 64];
 static uint8_t heat[64 * 64];
 
@@ -141,7 +143,7 @@ static struct {
     foot_t ft[NLEG];
     light_t lt;
     uint32_t steps;                      /* (the simulator's checks) */
-} sp;
+} spid;
 
 static v3 turn_to(v3 v, v3 a, v3 b)      /* v turned as a turns to b (length 1) */
 {
@@ -153,33 +155,33 @@ static v3 turn_to(v3 v, v3 a, v3 b)      /* v turned as a turns to b (length 1) 
 }
 static void face(v3 n)                   /* onto another surface */
 {
-    sp.f = turn_to(sp.f, sp.n, n);
-    sp.n = n;
-    sp.f = unit(vmad(sp.f, n, -vdot(sp.f, n)));
+    spid.f = turn_to(spid.f, spid.n, n);
+    spid.n = n;
+    spid.f = unit(vmad(spid.f, n, -vdot(spid.f, n)));
 }
 
 static void crawl(float s)               /* s along f (minus: back), over inner and outer corners */
 {
-    v3 dir = s < 0.0f ? vmul(sp.f, -1.0f) : sp.f, o = vmad(sp.p, sp.n, PROBE), q;
+    v3 dir = s < 0.0f ? vmul(spid.f, -1.0f) : spid.f, o = vmad(spid.p, spid.n, PROBE), q;
     float d = fm_fabsf(s);
     hit_t h;
     if (ray(o, dir, d + 0.12f, &h) && vdot(h.n, dir) < -0.12f) {
-        sp.p = h.p;
-        sp.surf = h.surf;
+        spid.p = h.p;
+        spid.surf = h.surf;
         face(h.n);
         return;
     }
-    q = vmad(sp.p, dir, d);
-    if (ray(vmad(q, sp.n, PROBE), vmul(sp.n, -1.0f), PROBE + 0.45f, &h)) {
-        sp.p = h.p;
-        sp.surf = h.surf;
-        if (vdot(h.n, sp.n) < 0.9999f) face(h.n);
+    q = vmad(spid.p, dir, d);
+    if (ray(vmad(q, spid.n, PROBE), vmul(spid.n, -1.0f), PROBE + 0.45f, &h)) {
+        spid.p = h.p;
+        spid.surf = h.surf;
+        if (vdot(h.n, spid.n) < 0.9999f) face(h.n);
         return;
     }
-    if (ray(vmad(q, sp.n, -0.25f), vmul(dir, -1.0f), d + 0.7f, &h)           /* over the edge */
-        || ray(vmad(q, sp.n, -0.07f), vmul(dir, -1.0f), d + 0.7f, &h)) {     /* (of something thin: the lamp's stem) */
-        sp.p = h.p;
-        sp.surf = h.surf;
+    if (ray(vmad(q, spid.n, -0.25f), vmul(dir, -1.0f), d + 0.7f, &h)           /* over the edge */
+        || ray(vmad(q, spid.n, -0.07f), vmul(dir, -1.0f), d + 0.7f, &h)) {     /* (of something thin: the lamp's stem) */
+        spid.p = h.p;
+        spid.surf = h.surf;
         face(h.n);
     }
 }
@@ -191,15 +193,15 @@ static v3 rest_foot(int i, float ahead)  /* where leg i wants to stand */
 {
     int k = i & 3;
     float side = i < 4 ? 1.0f : -1.0f;
-    v3 r = right_of(sp.n, sp.f), q = vmad(vmad(sp.p, sp.f, LEG_C[k] * LEG_R[k] + ahead), r, side * LEG_S[k] * LEG_R[k]);
+    v3 r = right_of(spid.n, spid.f), q = vmad(vmad(spid.p, spid.f, LEG_C[k] * LEG_R[k] + ahead), r, side * LEG_S[k] * LEG_R[k]);
     hit_t h;
-    v3 o = vmad(sp.p, sp.n, 0.5f), d = vsub(vmad(q, sp.n, 0.35f), o);
+    v3 o = vmad(spid.p, spid.n, 0.5f), d = vsub(vmad(q, spid.n, 0.35f), o);
     float l = len(d);
     if (ray(o, vmul(d, 1.0f / l), l, &h))                /* a wall in the way: a foot on it */
         return h.p;
-    if (ray(vmad(q, sp.n, 0.35f), vmul(sp.n, -1.0f), 1.3f, &h))
+    if (ray(vmad(q, spid.n, 0.35f), vmul(spid.n, -1.0f), 1.3f, &h))
         return h.p;
-    return vmad(vmad(sp.p, vsub(q, sp.p), 0.72f), sp.n, -0.25f);             /* past an edge: hooked over it */
+    return vmad(vmad(spid.p, vsub(q, spid.p), 0.72f), spid.n, -0.25f);             /* past an edge: hooked over it */
 }
 
 /* two sets of four legs take turns: one set swings forward while the other holds */
@@ -207,24 +209,24 @@ static void legs(float dt)
 {
     static uint8_t next;                 /* the set whose turn it is */
     v3 want[NLEG];
-    float err[NLEG], sp_ = fm_fabsf(sp.speed), rate = 9.0f + sp_ * 1.1f, lim = sp_ > 0.3f || sp.turning ? 0.05f : 0.012f, most[2] = {0.0f, 0.0f};
+    float err[NLEG], sp_ = fm_fabsf(spid.speed), rate = 9.0f + sp_ * 1.1f, lim = sp_ > 0.3f || spid.turning ? 0.05f : 0.012f, most[2] = {0.0f, 0.0f};
     int i, busy = 0;
-    if (sp.mode != M_WALK) {             /* in the air: held out, trailing */
-        v3 r = right_of(sp.vn, sp.vf);
+    if (spid.mode != M_WALK) {             /* in the air: held out, trailing */
+        v3 r = right_of(spid.vn, spid.vf);
         for (i = 0; i < NLEG; i++) {
             int k = i & 3;
-            v3 w = vmad(vmad(vmad(sp.vp, sp.vf, LEG_C[k] * 1.25f - 0.25f), r, (i < 4 ? 1.0f : -1.0f) * LEG_S[k] * 1.05f), sp.vn, 0.05f);
-            sp.ft[i].at = lerp(sp.ft[i].at, w, fm_minf(1.0f, dt * 22.0f));
-            sp.ft[i].t = 1.0f;
+            v3 w = vmad(vmad(vmad(spid.vp, spid.vf, LEG_C[k] * 1.25f - 0.25f), r, (i < 4 ? 1.0f : -1.0f) * LEG_S[k] * 1.05f), spid.vn, 0.05f);
+            spid.ft[i].at = lerp(spid.ft[i].at, w, fm_minf(1.0f, dt * 22.0f));
+            spid.ft[i].t = 1.0f;
         }
         return;
     }
     for (i = 0; i < NLEG; i++) {
-        foot_t *ft = &sp.ft[i];
+        foot_t *ft = &spid.ft[i];
         if (ft->t >= 1.0f)
             continue;
         ft->t = fm_minf(1.0f, ft->t + dt * rate);
-        ft->at = vmad(lerp(ft->from, ft->to, ft->t), sp.n, 1.3f * ft->t * (1.0f - ft->t));
+        ft->at = vmad(lerp(ft->from, ft->to, ft->t), spid.n, 1.3f * ft->t * (1.0f - ft->t));
         if (ft->t < 1.0f) busy = 1;
         else if (sp_ > 0.5f) snd(SND_NOISE, 2600.0f + rf() * 1800.0f, 0.03f, 5.0f, 0.0f);
     }
@@ -232,8 +234,8 @@ static void legs(float dt)
         return;
     for (i = 0; i < NLEG; i++) {         /* where they should be; a step lands ahead, for the body is moving on */
         v3 e;
-        want[i] = rest_foot(i, sp.speed * 1.35f / rate);
-        e = vsub(want[i], sp.ft[i].at);
+        want[i] = rest_foot(i, spid.speed * 1.35f / rate);
+        e = vsub(want[i], spid.ft[i].at);
         err[i] = vdot(e, e);
         most[(i ^ (i >> 2)) & 1] = fm_maxf(most[(i ^ (i >> 2)) & 1], err[i]);
     }
@@ -242,10 +244,10 @@ static void legs(float dt)
         return;
     for (i = 0; i < NLEG; i++)
         if (((uint32_t)(i ^ (i >> 2)) & 1u) == next && err[i] > 0.004f) {
-            sp.ft[i].from = sp.ft[i].at;
-            sp.ft[i].to = want[i];
-            sp.ft[i].t = 0.0f;
-            sp.steps++;
+            spid.ft[i].from = spid.ft[i].at;
+            spid.ft[i].to = want[i];
+            spid.ft[i].t = 0.0f;
+            spid.steps++;
         }
     next ^= 1u;
 }
@@ -261,7 +263,7 @@ static void moth_new(int spot) { mo.st = FLY; mo.spot = spot; mo.t = 0.0f; mo.sc
 static void moth_step(float dt)
 {
     v3 g = v3_(SPOT[mo.spot].x, SPOT[mo.spot].y, SPOT[mo.spot].z), d;
-    float dist = len(vsub(mo.p, sp.p));
+    float dist = len(vsub(mo.p, spid.p));
     mo.t += dt;
     mo.flap += dt * (mo.st == FLY ? 9.0f : 0.35f);
     if (mo.flap > 1.0f) mo.flap -= 1.0f;
@@ -290,7 +292,7 @@ static void moth_step(float dt)
         mo.p.y = fm_clampf(mo.p.y, 0.05f, 26.0f);
         mo.p.z = fm_clampf(mo.p.z, 0.6f, 39.4f);
     } else if (mo.st == REST) {
-        if (dist < 4.5f && sp.mode == M_WALK) mo.scare += dt * fm_fabsf(sp.speed) * 0.22f;   /* it feels footsteps */
+        if (dist < 4.5f && spid.mode == M_WALK) mo.scare += dt * fm_fabsf(spid.speed) * 0.22f;   /* it feels footsteps */
         if (mo.t > 14.0f || mo.scare > 1.0f) {
             mo.st = FLY;
             mo.t = mo.scare > 1.0f ? 0.0f : 4.0f;
@@ -379,18 +381,18 @@ static void moth_got(void)
 static void place(void)                  /* the spider at its start, on the rug, looking at the desk */
 {
     int i;
-    sp.p = v3_(27.0f, 0.2f, 24.0f);
-    sp.n = v3_(0, 1, 0);
-    sp.f = unit(v3_(-0.75f, 0, -0.66f));
-    sp.vp = sp.p; sp.vn = sp.n; sp.vf = sp.f;
-    sp.mode = M_WALK;
-    sp.speed = 0.0f;
-    sp.surf = -1;
+    spid.p = v3_(27.0f, 0.2f, 24.0f);
+    spid.n = v3_(0, 1, 0);
+    spid.f = unit(v3_(-0.75f, 0, -0.66f));
+    spid.vp = spid.p; spid.vn = spid.n; spid.vf = spid.f;
+    spid.mode = M_WALK;
+    spid.speed = 0.0f;
+    spid.surf = -1;
     for (i = 0; i < NLEG; i++) {
-        sp.ft[i].at = rest_foot(i, 0.0f);
-        sp.ft[i].t = 1.0f;
+        spid.ft[i].at = rest_foot(i, 0.0f);
+        spid.ft[i].t = 1.0f;
     }
-    g.cp = sp.p; g.cn = sp.n; g.cf = sp.f;
+    g.cp = spid.p; g.cn = spid.n; g.cf = spid.f;
     g.turn = 0.0f;
     g.lift = 0.0f;
     g.eye_l = 4.0f;
@@ -434,26 +436,26 @@ static void poll(void)                   /* the panel, more than once a frame: a
 
 static void leap(void)
 {
-    if (sp.mode != M_WALK)
+    if (spid.mode != M_WALK)
         return;
-    sp.vel = vadd(vmul(sp.f, 10.0f + fm_maxf(sp.speed, 0.0f) * 0.4f), vmul(sp.n, sp.n.y < -0.5f ? 1.5f : 8.0f));
-    sp.p = vmad(sp.p, sp.n, 0.4f);
-    sp.silk = sp.p;
-    sp.mode = M_AIR;
-    sp.air = 0.0f;
+    spid.vel = vadd(vmul(spid.f, 10.0f + fm_maxf(spid.speed, 0.0f) * 0.4f), vmul(spid.n, spid.n.y < -0.5f ? 1.5f : 8.0f));
+    spid.p = vmad(spid.p, spid.n, 0.4f);
+    spid.silk = spid.p;
+    spid.mode = M_AIR;
+    spid.air = 0.0f;
     snd(SND_NOISE, 1500.0f, 0.2f, 60.0f, 9000.0f);
 }
 
 static void web(void)
 {
-    v3 o = vmad(sp.p, sp.n, 0.5f), d = vsub(mo.p, o);
+    v3 o = vmad(spid.p, spid.n, 0.5f), d = vsub(mo.p, o);
     float l = len(d);
     hit_t h;
-    if (sp.mode == M_ZIP)
+    if (spid.mode == M_ZIP)
         return;
     snd(SND_TRI, 900.0f, 0.16f, 70.0f, 5200.0f);
     snd(SND_NOISE, 5000.0f, 0.12f, 40.0f, 0.0f);
-    if (mo.st != CAUGHT && g.job != J_RING && l < 13.0f && vdot(d, r3.d) > 0.88f * l && !ray(o, vmul(d, 1.0f / l), l - 0.3f, &h)) {
+    if (mo.st != CAUGHT && g.job != J_RING && l < 13.0f && vdot(d, eng.d) > 0.88f * l && !ray(o, vmul(d, 1.0f / l), l - 0.3f, &h)) {
         g.web_a = o; g.web_b = mo.p; g.web_t = 0.45f;    /* a moth ahead: straight at it */
         moth_got();
         return;
@@ -464,31 +466,31 @@ static void web(void)
     l = len(d);
     if (l < 1.2f)
         return;
-    sp.vel = vmul(d, 27.0f / l);
-    sp.silk = g.aim;
-    sp.p = o;
-    sp.mode = M_ZIP;
-    sp.air = 0.0f;
+    spid.vel = vmul(d, 27.0f / l);
+    spid.silk = g.aim;
+    spid.p = o;
+    spid.mode = M_ZIP;
+    spid.air = 0.0f;
 }
 
 static void land(const hit_t *h)
 {
-    float s = vdot(sp.n, h->n);
-    v3 v = sp.vel;
-    sp.p = h->p;
+    float s = vdot(spid.n, h->n);
+    v3 v = spid.vel;
+    spid.p = h->p;
     if (s < -0.98f) {                    /* floor to ceiling or back: still going the same way */
-        sp.n = h->n;
-        sp.f = unit(vmad(sp.f, h->n, -vdot(sp.f, h->n)));
+        spid.n = h->n;
+        spid.f = unit(vmad(spid.f, h->n, -vdot(spid.f, h->n)));
     } else
         face(h->n);
     v = vmad(v, h->n, -vdot(v, h->n));   /* it looks the way it was going, if it was going along */
-    if (vdot(v, v) > 25.0f && s > 0.9f) sp.f = unit(v);
-    sp.surf = h->surf;
-    sp.mode = M_WALK;
+    if (vdot(v, v) > 25.0f && s > 0.9f) spid.f = unit(v);
+    spid.surf = h->surf;
+    spid.mode = M_WALK;
     for (int i = 0; i < NLEG; i++) {
-        sp.ft[i].from = sp.ft[i].at;
-        sp.ft[i].to = rest_foot(i, 0.0f);
-        sp.ft[i].t = 0.3f;
+        spid.ft[i].from = spid.ft[i].at;
+        spid.ft[i].to = rest_foot(i, 0.0f);
+        spid.ft[i].t = 0.3f;
     }
     snd(SND_NOISE, 700.0f, 0.3f, 35.0f, 0.0f);
 }
@@ -540,10 +542,10 @@ static void spider_step(float dt)
     }
     a = g.turn * fm_minf(1.0f, dt * 14.0f);
     g.turn -= a;
-    sp.f = unit(vadd(vmul(sp.f, fm_cosf(a)), vmul(right_of(sp.n, sp.f), fm_sinf(a))));
-    sp.speed += (want - sp.speed) * fm_minf(1.0f, dt * 11.0f);
-    if (sp.mode == M_WALK) {
-        left = sp.speed * dt;
+    spid.f = unit(vadd(vmul(spid.f, fm_cosf(a)), vmul(right_of(spid.n, spid.f), fm_sinf(a))));
+    spid.speed += (want - spid.speed) * fm_minf(1.0f, dt * 11.0f);
+    if (spid.mode == M_WALK) {
+        left = spid.speed * dt;
         for (i = 0; i < 12 && fm_fabsf(left) > 1e-4f; i++) {                 /* short steps: no corner is jumped */
             float s = fm_clampf(left, -0.16f, 0.16f);
             crawl(s);
@@ -552,29 +554,29 @@ static void spider_step(float dt)
     } else {
         float l;
         v3 d;
-        sp.air += dt;
-        if (sp.mode == M_AIR) sp.vel.y -= 21.0f * dt;
-        d = vmul(sp.vel, dt);
+        spid.air += dt;
+        if (spid.mode == M_AIR) spid.vel.y -= 21.0f * dt;
+        d = vmul(spid.vel, dt);
         l = len(d);
-        if (l > 1e-5f && ray(sp.p, vmul(d, 1.0f / l), l + 0.1f, &h)) land(&h);
-        else sp.p = vadd(sp.p, d);
-        if (sp.mode == M_ZIP && sp.air > 3.0f) sp.mode = M_AIR;
-        if (sp.p.y < -1.0f || sp.p.y > 29.0f || sp.p.x < -1.0f || sp.p.x > 53.0f || sp.p.z < -1.0f || sp.p.z > 41.0f) place();   /* (never yet) */
+        if (l > 1e-5f && ray(spid.p, vmul(d, 1.0f / l), l + 0.1f, &h)) land(&h);
+        else spid.p = vadd(spid.p, d);
+        if (spid.mode == M_ZIP && spid.air > 3.0f) spid.mode = M_AIR;
+        if (spid.p.y < -1.0f || spid.p.y > 29.0f || spid.p.x < -1.0f || spid.p.x > 53.0f || spid.p.z < -1.0f || spid.p.z > 41.0f) place();   /* (never yet) */
     }
-    a = fm_minf(1.0f, dt * (sp.mode == M_WALK ? 17.0f : 40.0f));
-    sp.vp = lerp(sp.vp, sp.p, a);
+    a = fm_minf(1.0f, dt * (spid.mode == M_WALK ? 17.0f : 40.0f));
+    spid.vp = lerp(spid.vp, spid.p, a);
     a = fm_minf(1.0f, dt * 13.0f);
-    sp.vn = unit(vadd(lerp(sp.vn, sp.n, a), vmul(sp.f, vdot(sp.vn, sp.n) < -0.9f ? 0.1f : 0.0f)));
-    sp.vf = lerp(sp.vf, sp.f, a);
-    sp.vf = unit(vmad(sp.vf, sp.vn, -vdot(sp.vf, sp.vn)));
-    sp.turning = g.turn > 0.02f || g.turn < -0.02f;
+    spid.vn = unit(vadd(lerp(spid.vn, spid.n, a), vmul(spid.f, vdot(spid.vn, spid.n) < -0.9f ? 0.1f : 0.0f)));
+    spid.vf = lerp(spid.vf, spid.f, a);
+    spid.vf = unit(vmad(spid.vf, spid.vn, -vdot(spid.vf, spid.vn)));
+    spid.turning = g.turn > 0.02f || g.turn < -0.02f;
     legs(dt);
     if (mo.st != CAUGHT && g.job != J_RING && g.st == ST_PLAY) {
-        float r = sp.mode == M_WALK ? 1.0f : 1.7f;
-        v3 e = vsub(mo.p, sp.p);
+        float r = spid.mode == M_WALK ? 1.0f : 1.7f;
+        v3 e = vsub(mo.p, spid.p);
         if (vdot(e, e) < r * r) moth_got();
     }
-    if (g.job == J_RING && g.st == ST_PLAY && len(vsub(LOST_RING, sp.p)) < 1.5f) {
+    if (g.job == J_RING && g.st == ST_PLAY && len(vsub(LOST_RING, spid.p)) < 1.5f) {
         uint32_t t = (uint32_t)(g.time * 10.0f);
         char b[28] = "TIME ", *e = num(b + 5, t / 10u);
         *e++ = '.';
@@ -618,13 +620,13 @@ static void light_on(v3 p, int surf, light_t *l, float k)
 static const uint8_t *skin(int i) { return SKINS[i]; }
 
 static v3 shade_dir;                     /* towards the light the shadow comes from, kept off the horizon */
-static v3 cast(v3 q) { return vmad(q, shade_dir, -vdot(vsub(q, sp.p), sp.n) / vdot(shade_dir, sp.n)); }
+static v3 cast(v3 q) { return vmad(q, shade_dir, -vdot(vsub(q, spid.p), spid.n) / vdot(shade_dir, spid.n)); }
 static void cast_limb(v3 a, v3 b, float w)
 {
     v3 p[4], s;
     a = cast(a);
     b = cast(b);
-    s = vcross(sp.n, vsub(b, a));
+    s = vcross(spid.n, vsub(b, a));
     s = vmul(s, w * fm_rsqrtf(vdot(s, s) + 1e-9f));
     p[0] = vadd(a, s); p[1] = vadd(b, s); p[2] = vsub(b, s); p[3] = vsub(a, s);
     r3_shadow(p, 4);
@@ -640,9 +642,9 @@ static void cast_blob(v3 c, v3 a, v3 b)
 
 static void limb(v3 a, v3 b, float r, const uint8_t *t, const light_t *l)
 {
-    v3 d = vmul(vsub(b, a), 0.5f), m = vadd(a, d), s = vcross(d, sp.vn), u;
+    v3 d = vmul(vsub(b, a), 0.5f), m = vadd(a, d), s = vcross(d, spid.vn), u;
     float ls = vdot(s, s);
-    if (ls < 1e-7f) s = vcross(d, sp.vf);
+    if (ls < 1e-7f) s = vcross(d, spid.vf);
     s = vmul(s, r * fm_rsqrtf(vdot(s, s) + 1e-12f));
     u = vcross(d, s);
     u = vmul(u, r * fm_rsqrtf(vdot(u, u) + 1e-12f));
@@ -651,30 +653,30 @@ static void limb(v3 a, v3 b, float r, const uint8_t *t, const light_t *l)
 
 static void draw_spider(void)
 {
-    v3 n = sp.vn, f = sp.vf, r = right_of(n, f), b, hip[NLEG], kn[NLEG], an[NLEG];
-    float bob = fm_sinf(g.t * 2.1f) * 0.015f, h = sp.mode == M_WALK ? 0.46f + bob : 0.4f;
+    v3 n = spid.vn, f = spid.vf, r = right_of(n, f), b, hip[NLEG], kn[NLEG], an[NLEG];
+    float bob = fm_sinf(g.t * 2.1f) * 0.015f, h = spid.mode == M_WALK ? 0.46f + bob : 0.4f;
     int i;
-    light_t eye = sp.lt;
-    b = vmad(sp.vp, n, h);
+    light_t eye = spid.lt;
+    b = vmad(spid.vp, n, h);
     for (i = 0; i < NLEG; i++) {
         int k = i & 3;
         float side = i < 4 ? 1.0f : -1.0f;
-        v3 at = sp.ft[i].at, d;
+        v3 at = spid.ft[i].at, d;
         hip[i] = vmad(vmad(b, f, 0.42f - 0.15f * (float)k), r, side * 0.2f);
         d = vsub(at, hip[i]);
         kn[i] = vmad(vmad(hip[i], d, 0.36f), n, 0.42f);
         an[i] = vmad(vmad(hip[i], d, 0.78f), n, 0.2f);
-        limb(hip[i], kn[i], 0.088f, skin(S_LEG), &sp.lt);
-        limb(kn[i], an[i], 0.068f, skin(S_LEG), &sp.lt);
-        limb(an[i], at, 0.042f, skin(S_LEG), &sp.lt);
+        limb(hip[i], kn[i], 0.088f, skin(S_LEG), &spid.lt);
+        limb(kn[i], an[i], 0.068f, skin(S_LEG), &spid.lt);
+        limb(an[i], at, 0.042f, skin(S_LEG), &spid.lt);
     }
-    r3_ellipsoid(vmad(vmad(b, f, -0.55f), n, 0.08f), vmul(r, 0.43f), vmul(n, 0.32f), vmul(f, 0.62f), skin(S_ABDOMEN), 0, &sp.lt);
-    r3_ellipsoid(vmad(b, f, 0.25f), vmul(r, 0.31f), vmul(n, 0.2f), vmul(f, 0.36f), skin(S_FUR), 0, &sp.lt);
+    r3_ellipsoid(vmad(vmad(b, f, -0.55f), n, 0.08f), vmul(r, 0.43f), vmul(n, 0.32f), vmul(f, 0.62f), skin(S_ABDOMEN), 0, &spid.lt);
+    r3_ellipsoid(vmad(b, f, 0.25f), vmul(r, 0.31f), vmul(n, 0.2f), vmul(f, 0.36f), skin(S_FUR), 0, &spid.lt);
     for (i = 0; i < 2; i++) {            /* palps and fangs */
         float s = i ? 1.0f : -1.0f;
         v3 a = vmad(vmad(b, f, 0.52f), r, s * 0.1f), c = vmad(vmad(vmad(b, f, 0.86f), r, s * (0.17f + 0.02f * fm_sinf(g.t * 5.0f + s))), n, -0.1f);
-        limb(a, c, 0.05f, skin(S_LEG), &sp.lt);
-        limb(vmad(vmad(b, f, 0.5f), r, s * 0.07f), vmad(vmad(vmad(b, f, 0.66f), r, s * 0.06f), n, -0.17f), 0.065f, skin(S_FUR), &sp.lt);
+        limb(a, c, 0.05f, skin(S_LEG), &spid.lt);
+        limb(vmad(vmad(b, f, 0.5f), r, s * 0.07f), vmad(vmad(vmad(b, f, 0.66f), r, s * 0.06f), n, -0.17f), 0.065f, skin(S_FUR), &spid.lt);
     }
     eye.bright = 1;
     for (i = 0; i < 8; i++) {            /* two rows of four */
@@ -682,19 +684,19 @@ static void draw_spider(void)
         v3 e = vmad(vmad(vmad(b, f, z + 0.04f), r, x), n, up);
         r3_ellipsoid(e, vmul(r, 0.024f), vmul(n, 0.024f), vmul(f, 0.024f), skin(S_FLAME), 0, &eye);
     }
-    if (sp.mode != M_WALK)
+    if (spid.mode != M_WALK)
         return;
     {                                    /* its shadow, thrown by the nearer light */
-        v3 l = sp.lt.w > sp.lt.c * 0.8f ? sp.lt.wd : sp.lt.cd;
-        float up = vdot(l, sp.n);
-        shade_dir = up < 0.5f ? unit(vadd(vmad(l, sp.n, -up), vmul(sp.n, 0.62f))) : l;
-        if (up < -0.1f) shade_dir = sp.n;
+        v3 l = spid.lt.w > spid.lt.c * 0.8f ? spid.lt.wd : spid.lt.cd;
+        float up = vdot(l, spid.n);
+        shade_dir = up < 0.5f ? unit(vadd(vmad(l, spid.n, -up), vmul(spid.n, 0.62f))) : l;
+        if (up < -0.1f) shade_dir = spid.n;
         cast_blob(vmad(b, f, -0.55f), vmul(r, 0.42f), vmul(f, 0.6f));
         cast_blob(vmad(b, f, 0.25f), vmul(r, 0.3f), vmul(f, 0.36f));
         for (i = 0; i < NLEG; i++) {
             cast_limb(hip[i], kn[i], 0.07f);
             cast_limb(kn[i], an[i], 0.055f);
-            cast_limb(an[i], sp.ft[i].at, 0.035f);
+            cast_limb(an[i], spid.ft[i].at, 0.035f);
         }
     }
 }
@@ -766,7 +768,7 @@ static void draw_things(void)            /* the room's round things and its litt
         r3_ellipsoid(v3_(38.2f + fl, 6.12f, 20.8f), v3_(0.1f, 0, 0), v3_(0, 0, 0.1f), v3_(fl, 0.3f, 0), skin(S_FLAME), 0, &l);
     }
     /* an old web in the corner over the desk */
-    if (r3.pos.x < 34.0f && r3.pos.z < 34.0f)
+    if (eng.pos.x < 34.0f && eng.pos.z < 34.0f)
         for (i = 0; i < 9; i++) {
             v3 a = SPOKE[i], b = SPOKE[i == 8 ? 0 : i + 1];
             r3_line(HUB, a, ADD(56, 60, 72));
@@ -843,20 +845,20 @@ static void camera(float dt)
     hit_t h;
     if (g.st == ST_TITLE) {              /* the title: a slow look round the room */
         float a = g.t * 0.09f + 2.6f;
-        r3.pos = v3_(26.0f + 15.0f * fm_cosf(a), 9.5f + 3.0f * fm_sinf(g.t * 0.13f), 20.0f + 9.0f * fm_sinf(a));
+        eng.pos = v3_(26.0f + 15.0f * fm_cosf(a), 9.5f + 3.0f * fm_sinf(g.t * 0.13f), 20.0f + 9.0f * fm_sinf(a));
         at = v3_(26.0f - 12.0f * fm_cosf(a), 8.0f, 20.0f - 12.0f * fm_sinf(a));
         u = v3_(0, 1, 0);
-        r3.d = unit(vsub(at, r3.pos));
+        eng.d = unit(vsub(at, eng.pos));
     } else {
         k = fm_minf(1.0f, dt * 6.5f);
-        g.cn = lerp(g.cn, sp.n, k);
-        if (vdot(g.cn, g.cn) < 0.04f) g.cn = vmad(g.cn, sp.f, 0.3f);
+        g.cn = lerp(g.cn, spid.n, k);
+        if (vdot(g.cn, g.cn) < 0.04f) g.cn = vmad(g.cn, spid.f, 0.3f);
         g.cn = unit(g.cn);
-        g.cf = lerp(g.cf, sp.f, fm_minf(1.0f, dt * 8.0f));
+        g.cf = lerp(g.cf, spid.f, fm_minf(1.0f, dt * 8.0f));
         g.cf = vmad(g.cf, g.cn, -vdot(g.cf, g.cn));
-        if (vdot(g.cf, g.cf) < 0.01f) g.cf = vmad(right_of(g.cn, sp.f), g.cn, 0.01f);
+        if (vdot(g.cf, g.cf) < 0.01f) g.cf = vmad(right_of(g.cn, spid.f), g.cn, 0.01f);
         g.cf = unit(g.cf);
-        g.cp = lerp(g.cp, sp.vp, fm_minf(1.0f, dt * 14.0f));
+        g.cp = lerp(g.cp, spid.vp, fm_minf(1.0f, dt * 14.0f));
         at = vmad(vmad(g.cp, g.cn, 1.0f), g.cf, 1.3f);
         u = vmad(g.cp, g.cn, 0.9f);
         l = view_room(u, g.tilt + g.lift, &d);
@@ -868,16 +870,16 @@ static void camera(float dt)
         l = view_room(u, g.tilt + g.lift, &d);
         g.eye_l = l < g.eye_l ? l : fm_minf(l, g.eye_l + dt * 7.0f);         /* in at once, out gently */
         l = g.eye_l;
-        r3.pos = vmad(u, d, l);
+        eng.pos = vmad(u, d, l);
         u = g.cn;
-        r3.d = unit(vsub(at, r3.pos));
+        eng.d = unit(vsub(at, eng.pos));
     }
-    r3.r = unit(vcross(u, r3.d));
-    r3.u = vcross(r3.d, r3.r);
+    eng.r = unit(vcross(u, eng.d));
+    eng.u = vcross(eng.d, eng.r);
     /* where the thread goes: under the mark, a little over the middle */
     g.aim_ok = 0;
-    if (g.st == ST_PLAY && ray(r3.pos, unit(vmad(r3.d, r3.u, 0.34f)), 60.0f, &h)) {
-        v3 o = vmad(sp.p, sp.n, 0.5f), e = vsub(h.p, o);
+    if (g.st == ST_PLAY && ray(eng.pos, unit(vmad(eng.d, eng.u, 0.34f)), 60.0f, &h)) {
+        v3 o = vmad(spid.p, spid.n, 0.5f), e = vsub(h.p, o);
         l = len(e);
         if (l > 1.2f) {
             ray(o, vmul(e, 1.0f / l), l + 0.5f, &h);
@@ -953,12 +955,12 @@ static void hud(void)
         mid(188, &FONT_XS, "SELECT TURNS   KEYS: WALK BACK JUMP WEB", RGB(214, 206, 190));
         b[0] = 0;
         if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); }
-        else put(b, sizeof b, "THE LIBRARY");
+        else put(b, sizeof b, "THE LIBRARY  -  TEST 2");
         mid(204, &FONT_XS, b, RGB(255, 190, 100));
     } else {
         if (g.job != J_RING && mo.st != CAUGHT) marker(vmad(mo.p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
-        else if (g.job == J_RING && len(vsub(LOST_RING, sp.p)) < 16.0f) marker(vmad(LOST_RING, v3_(0, 1, 0), 1.0f), RGB(255, 214, 120));
-        if (g.aim_ok && sp.mode == M_WALK) {             /* the thread's mark */
+        else if (g.job == J_RING && len(vsub(LOST_RING, spid.p)) < 16.0f) marker(vmad(LOST_RING, v3_(0, 1, 0), 1.0f), RGB(255, 214, 120));
+        if (g.aim_ok && spid.mode == M_WALK) {             /* the thread's mark */
             float x, y;
             if (r3_project(g.aim, &x, &y) && x > 4 && y > 4 && x < 236 && y < 236) {
                 int32_t xi = (int32_t)x, yi = (int32_t)y;
@@ -999,17 +1001,17 @@ static v3 host_was;
 
 static void scene(void)
 {
-    r3.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
+    eng.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
     r3_quads(quads, nquads);
     poll();
     draw_things();
     if (g.st != ST_TITLE || 1) draw_spider();
     draw_moth();
     draw_ring();
-    if (sp.mode != M_WALK) r3_line(vmad(sp.vp, sp.vf, -0.6f), sp.silk, ADD(120, 130, 150));
+    if (spid.mode != M_WALK) r3_line(vmad(spid.vp, spid.vf, -0.6f), spid.silk, ADD(120, 130, 150));
     if (g.web_t > 0.0f) r3_line(g.web_a, g.web_b, ADD(140, 150, 170));
     draw_glows();
-    if (r3.fast)
+    if (eng.fast)
         for (int y = 0; y < SCR; y += 2) {
             const uint32_t *a = (const uint32_t *)(const void *)(cv_px + y * SCR);
             uint32_t *b = (uint32_t *)(void *)(cv_px + (y + 1) * SCR);
@@ -1031,7 +1033,7 @@ void app_frame(void)
 #endif
     if (us < 1000000u) g.us_frame = g.us_frame ? g.us_frame + ((int32_t)(us - g.us_frame) >> 4) : us;
     input();
-    r3.fast = set.fast;
+    eng.fast = set.fast;
     if (g.st != ST_PAUSE) {
         g.t += dt;
         if (g.t > 4000.0f) g.t = 0.0f;
@@ -1039,32 +1041,32 @@ void app_frame(void)
         spider_step(dt);
         moth_step(dt);
         if (g.web_t > 0.0f) g.web_t -= dt;
-        light_on(sp.p, sp.surf, &sp.lt, fm_minf(1.0f, dt * 7.0f));
+        light_on(spid.p, spid.surf, &spid.lt, fm_minf(1.0f, dt * 7.0f));
 #ifdef PLAT_HOST
-        if (sp.mode == M_WALK) {
+        if (spid.mode == M_WALK) {
             hit_t h;
             static int bad_run;
-            int ok = ray(vmad(sp.p, sp.n, PROBE), vmul(sp.n, -1.0f), PROBE + 0.03f, &h) && fm_fabsf(vdot(sp.f, sp.n)) < 0.01f && fm_fabsf(vdot(sp.f, sp.f) - 1.0f) < 0.01f;
+            int ok = ray(vmad(spid.p, spid.n, PROBE), vmul(spid.n, -1.0f), PROBE + 0.03f, &h) && fm_fabsf(vdot(spid.f, spid.n)) < 0.01f && fm_fabsf(vdot(spid.f, spid.f) - 1.0f) < 0.01f;
             bad_run = ok ? 0 : bad_run + 1;
-            if (bad_run == 3) { host_stray++; printf("  stray at %.2f %.2f %.2f n %.0f %.0f %.0f\n", sp.p.x, sp.p.y, sp.p.z, sp.n.x, sp.n.y, sp.n.z); }
-            v3 dd = vsub(sp.p, host_was);
-            if ((g.keys & K_WALK) && vdot(dd, dd) < 0.0004f) { if (++host_still == 25) { host_stuck++; printf("  stuck at %.2f %.2f %.2f n %.1f %.1f %.1f f %.2f %.2f %.2f\n", sp.p.x, sp.p.y, sp.p.z, sp.n.x, sp.n.y, sp.n.z, sp.f.x, sp.f.y, sp.f.z); } } else host_still = 0;
-            host_was = sp.p;
+            if (bad_run == 3) { host_stray++; printf("  stray at %.2f %.2f %.2f n %.0f %.0f %.0f\n", spid.p.x, spid.p.y, spid.p.z, spid.n.x, spid.n.y, spid.n.z); }
+            v3 dd = vsub(spid.p, host_was);
+            if ((g.keys & K_WALK) && vdot(dd, dd) < 0.0004f) { if (++host_still == 25) { host_stuck++; printf("  stuck at %.2f %.2f %.2f n %.1f %.1f %.1f f %.2f %.2f %.2f\n", spid.p.x, spid.p.y, spid.p.z, spid.n.x, spid.n.y, spid.n.z, spid.f.x, spid.f.y, spid.f.z); } } else host_still = 0;
+            host_was = spid.p;
         }
-        host_kpx = r3.pixels / 1000u > host_kpx ? r3.pixels / 1000u : host_kpx;
-        host_sum += r3.pixels / 1000u; host_n++;
+        host_kpx = eng.pixels / 1000u > host_kpx ? eng.pixels / 1000u : host_kpx;
+        host_sum += eng.pixels / 1000u; host_n++;
 #endif
         g.fire_t += dt;
         if (g.fire_t > 0.055f) { g.fire_t = 0.0f; fire_step(); }
         {                                /* what is near is what is heard */
-            v3 a = vsub(sp.p, v3_(48.0f, 3.0f, 20.0f)), c = vsub(sp.p, mo.p);
+            v3 a = vsub(spid.p, v3_(48.0f, 3.0f, 20.0f)), c = vsub(spid.p, mo.p);
             static int32_t tick;
             int32_t tk = (int32_t)(g.t + 0.5f);
             float cl;
             amb_fire = 0.06f + 14.0f / (vdot(a, a) + 45.0f);
             amb_moth = mo.st == FLY && g.job != J_RING ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
-            amb_cricket = sp.p.z < 6.0f ? 0.8f : 0.4f;
-            a = vsub(sp.p, v3_(25.0f, 10.0f, 37.0f));
+            amb_cricket = spid.p.z < 6.0f ? 0.8f : 0.4f;
+            a = vsub(spid.p, v3_(25.0f, 10.0f, 37.0f));
             cl = 5.0f / (vdot(a, a) + 50.0f);
             if (tk != tick) { tick = tk; snd(SND_TRI, tk & 1 ? 1250.0f : 980.0f, cl, 9.0f, 0.0f); }
         }
@@ -1134,16 +1136,16 @@ void app_ui_init(void)
         for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) d[5120 + y * 16 + x] = d[y * 256 + x * 4];
     }
     lut_make();
-    r3.fb = cv_px;
-    r3.zb = zbuf;
-    r3.tex = textures;
-    r3.lm = lightmap;
-    r3.lut = lut;
-    r3.flick = 256u;
+    eng.fb = cv_px;
+    eng.zb = zbuf;
+    eng.tex = textures;
+    eng.lm = lightmap;
+    eng.lut = lut;
+    eng.flick = 256u;
     for (t = 0; t < 40; t++) fire_step();
     g.tilt = 0.36f;
     g.dist = 4.5f;
-    sp.lt.w = 100.0f;
+    spid.lt.w = 100.0f;
     g.frame_at = plat_ticks24();
     title();
 }
@@ -1152,9 +1154,9 @@ int app_expect(const char *what, int *got)
 {
 #ifdef PLAT_HOST
     struct { const char *n; int v; } E[] = {
-        {"state", g.st}, {"job", g.job}, {"caught", g.caught}, {"mode", sp.mode}, {"steps", (int)sp.steps},
-        {"x", (int)sp.p.x}, {"y", (int)sp.p.y}, {"z", (int)sp.p.z}, {"nx", (int)(sp.n.x * 1.01f)}, {"ny", (int)(sp.n.y * 1.01f)}, {"nz", (int)(sp.n.z * 1.01f)},
-        {"quads", nquads == ASSET_QUADS && nlux == ASSET_LUX}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)r3.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
+        {"state", g.st}, {"job", g.job}, {"caught", g.caught}, {"mode", spid.mode}, {"steps", (int)spid.steps},
+        {"x", (int)spid.p.x}, {"y", (int)spid.p.y}, {"z", (int)spid.p.z}, {"nx", (int)(spid.n.x * 1.01f)}, {"ny", (int)(spid.n.y * 1.01f)}, {"nz", (int)(spid.n.z * 1.01f)},
+        {"quads", nquads == ASSET_QUADS && nlux == ASSET_LUX}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)eng.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
     };
     if (!strncmp(what, "pose", 4)) {     /* poseN: stand it somewhere */
         static const struct { v3 o, d, f; } PO[] = {
@@ -1164,9 +1166,9 @@ int app_expect(const char *what, int *got)
         int k = what[4] - '0';
         hit_t h;
         if (ray(PO[k].o, PO[k].d, 60, &h)) {
-            sp.p = h.p; sp.n = h.n; sp.surf = h.surf; sp.mode = M_WALK; sp.f = unit(vmad(PO[k].f, h.n, -vdot(PO[k].f, h.n)));
-            sp.vp = sp.p; sp.vn = sp.n; sp.vf = sp.f; g.cp = sp.p; g.cn = sp.n; g.cf = sp.f; g.turn = 0;
-            for (int i = 0; i < NLEG; i++) { sp.ft[i].at = rest_foot(i, 0); sp.ft[i].t = 1; }
+            spid.p = h.p; spid.n = h.n; spid.surf = h.surf; spid.mode = M_WALK; spid.f = unit(vmad(PO[k].f, h.n, -vdot(PO[k].f, h.n)));
+            spid.vp = spid.p; spid.vn = spid.n; spid.vf = spid.f; g.cp = spid.p; g.cn = spid.n; g.cf = spid.f; g.turn = 0;
+            for (int i = 0; i < NLEG; i++) { spid.ft[i].at = rest_foot(i, 0); spid.ft[i].t = 1; }
         }
         *got = k;
         return 1;
