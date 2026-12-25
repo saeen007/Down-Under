@@ -11,7 +11,7 @@
 #define WORDS __attribute__((aligned(4)))
 static uint16_t zbuf[SCR * SCR / 2] WORDS PLAT_POOL;
 static uint8_t textures[NTEX * TEX_BYTES] WORDS PLAT_POOL;
-static uint16_t lightmap[(ASSET_LUX + 1) & ~1] WORDS PLAT_POOL;
+static uint16_t lightmap[((ASSET_LUX + 1) & ~1) + 48] WORDS PLAT_POOL;
 static uint16_t lut[16 * 8 * 64];
 static uint8_t heat[64 * 64];
 
@@ -160,6 +160,11 @@ static void face(v3 n)                   /* onto another surface */
     spid.f = unit(vmad(spid.f, n, -vdot(spid.f, n)));
 }
 
+static void keep_in(void)                /* never past the room's own walls, by however little */
+{
+    spid.p = v3_(fm_clampf(spid.p.x, 0.0f, RX * 0.1f), fm_clampf(spid.p.y, 0.0f, RY * 0.1f), fm_clampf(spid.p.z, 0.0f, RZ * 0.1f));
+}
+
 static void crawl(float s)               /* s along f (minus: back), over inner and outer corners */
 {
     v3 dir = s < 0.0f ? vmul(spid.f, -1.0f) : spid.f, o = vmad(spid.p, spid.n, PROBE), q;
@@ -304,10 +309,13 @@ static void moth_step(float dt)
 
 /* ================================================================ the game === */
 enum { ST_TITLE, ST_PLAY, ST_PAUSE };
-enum { J_MOTH, J_RING, J_MORE };         /* the jobs, in order; the last goes on */
+enum { J_GRAB, J_REEL, J_HANG, J_CUT, J_KEY, J_FREE };   /* the web's four lessons, the library's puzzle, then as you like */
+enum { DID_GRAB = 1, DID_TIE = 2, DID_CUT = 4 };
 #define LOST_RING v3_(43.0f, 23.65f, 38.0f)
 static struct {
-    int st, job, caught;
+    int st, job, ring;                   /* ring: the hidden one, found */
+    uint32_t did;                        /* DID_*, since the job began */
+    float hung;                          /* how long something has hung */
     uint32_t btn, keys, hit_b, hit_k, last, msg_until, sync_t;
     float time, tilt, dist;              /* the job's clock; the camera's */
     v3 cp, cn, cf;                       /* the camera's glide */
@@ -317,7 +325,6 @@ static struct {
     float eye_l;
     float lift;                          /* the camera raised out of a tight spot */
     float t;                             /* the room's own time */
-    float web_t; v3 web_a, web_b;        /* a thread just shot */
     char msg[2][28], spoken[60];
     uint32_t us_draw, us_frame, frame_at;/* smoothed, microseconds */
     float fire_t;
@@ -354,10 +361,12 @@ void app_say(const char *a, const char *b)
 
 static void job(int j)
 {
-    static const char *const T[3][2] = {{"CATCH THE MOTH", "IT LOVES THE LAMP"}, {"FIND THE LOST RING", "LOOK UP HIGH"}, {"MORE MOTHS!", "THE NIGHT IS YOURS"}};
+    static const char *const T[6][2] = {{"GRAB THE WOOL", "LOOK AT IT, PRESS WEB"}, {"REEL IT IN", "TURN K2"}, {"HANG IT UP", "AIM HIGH WITH K1, PRESS WEB"},
+                                        {"CUT IT DOWN", "THE KEY AFTER WEB"}, {"UNLOCK THE DOOR", "THE KEY IS ON THE DESK"}, {"THE DOOR IS OPEN!", "MORE OF THE HOUSE SOON"}};
     g.job = j;
+    g.did = 0;
+    g.hung = 0.0f;
     app_say(T[j][0], T[j][1]);
-    if (j != J_RING) moth_new(j == J_MOTH ? 1 : (int)(rnd() % (uint32_t)NSPOT));
 }
 
 static void chime(void)
@@ -367,16 +376,7 @@ static void chime(void)
     snd(SND_SINE, 988.0f, 0.14f, 620.0f, 0.0f);
 }
 
-static void moth_got(void)
-{
-    if (mo.st == CAUGHT || g.st != ST_PLAY || g.job == J_RING)
-        return;
-    mo.st = CAUGHT;
-    g.caught++;
-    chime();
-    if (g.job == J_MOTH) job(J_RING);
-    else { moth_new((int)(rnd() % (uint32_t)NSPOT)); app_say("GOT IT!", "ANOTHER ONE IS OUT"); }
-}
+#include "web.h"
 
 static void place(void)                  /* the spider at its start, on the rug, looking at the desk */
 {
@@ -402,6 +402,7 @@ static void title(void)
 {
     g.st = ST_TITLE;
     g.msg_until = 0;
+    loose_place();
     place();
     moth_new(0);
     if (ann_on()) ann_say("DOWN UNDER. PRESS PLAY", 0, ANN_NOW);
@@ -410,18 +411,20 @@ static void title(void)
 static void play(void)
 {
     g.st = ST_PLAY;
-    g.caught = 0;
+    g.ring = 0;
+    loose_place();
     g.time = 0.0f;
     place();
-    job(J_MOTH);
+    job(J_GRAB);
     snd(SND_TRI, 196.0f, 0.2f, 180.0f, 0.0f);
 }
 
-/* the walking keys: the four lowest white keys, and the four highest the other way round */
+/* the walking keys: the five lowest white keys, and the five highest the other way round */
 #define K_WALK (1u << 0 | 1u << 26)
 #define K_BACK (1u << 2 | 1u << 24)
 #define K_JUMP (1u << 4 | 1u << 23)
 #define K_WEB (1u << 6 | 1u << 21)
+#define K_CUT (1u << 7 | 1u << 19)
 #define K_LEFT (1u << 1 | 1u << 22)
 #define K_RIGHT (1u << 3 | 1u << 25)
 
@@ -446,31 +449,31 @@ static void leap(void)
     snd(SND_NOISE, 1500.0f, 0.2f, 60.0f, 9000.0f);
 }
 
-static void web(void)
+static void zip_to(v3 at)
 {
-    v3 o = vmad(spid.p, spid.n, 0.5f), d = vsub(mo.p, o);
+    v3 o = vmad(spid.p, spid.n, 0.5f), d = vsub(at, o);
     float l = len(d);
-    hit_t h;
+    if (l < 1.2f || spid.mode == M_ZIP)
+        return;
+    spid.vel = vmul(d, 27.0f / l);
+    spid.silk = at;
+    spid.p = o;
+    spid.mode = M_ZIP;
+    spid.air = 0.0f;
+}
+
+static void web(void)                    /* tie what it holds; else catch a thing; else swing there itself */
+{
     if (spid.mode == M_ZIP)
         return;
     snd(SND_TRI, 900.0f, 0.16f, 70.0f, 5200.0f);
     snd(SND_NOISE, 5000.0f, 0.12f, 40.0f, 0.0f);
-    if (mo.st != CAUGHT && g.job != J_RING && l < 13.0f && vdot(d, eng.d) > 0.88f * l && !ray(o, vmul(d, 1.0f / l), l - 0.3f, &h)) {
-        g.web_a = o; g.web_b = mo.p; g.web_t = 0.45f;    /* a moth ahead: straight at it */
-        moth_got();
-        return;
-    }
-    if (!g.aim_ok)
-        return;
-    d = vsub(g.aim, o);
-    l = len(d);
-    if (l < 1.2f)
-        return;
-    spid.vel = vmul(d, 27.0f / l);
-    spid.silk = g.aim;
-    spid.p = o;
-    spid.mode = M_ZIP;
-    spid.air = 0.0f;
+    if (held.on) {
+        if (!g.aim_ok) return;
+        if (lo[held.obj].mass > 5.0f) app_say("TOO HEAVY", "TRY SOMETHING LIGHTER");
+        else tie(g.aim);
+    } else if (aim_obj >= 0) grab(aim_obj);
+    else if (g.aim_ok) zip_to(g.aim);
 }
 
 static void land(const hit_t *h)
@@ -515,16 +518,18 @@ static void input(void)
     d = plat_enc(EN_K1);
     if (d) g.tilt = fm_clampf(g.tilt + (float)d * 0.06f, -0.35f, 1.15f);
     d = plat_enc(EN_K2);
-    if (d) g.dist = fm_clampf(g.dist - (float)d * 0.4f, 3.2f, 10.0f);
+    if (d && g.st == ST_PLAY) reel(d);
     d = plat_enc(EN_K3);
+    if (d) g.dist = fm_clampf(g.dist - (float)d * 0.4f, 3.2f, 10.0f);
+    d = plat_enc(EN_PRESET);
     if (d) { set.numbers = d > 0; set_dirty = 1; }
     d = plat_enc(EN_K4);
     if (d) { set.fast = d > 0; set_dirty = 1; app_say("DETAIL", set.fast ? "FAST" : "FINE"); }
     (void)plat_enc(EN_ALGO);
-    (void)plat_enc(EN_PRESET);
     if (g.st == ST_PLAY) {
         if (k & K_JUMP) leap();
         if (k & K_WEB) web();
+        if (k & K_CUT) cut();
     }
 }
 void app_input_only(void) { poll(); }
@@ -537,6 +542,7 @@ static void spider_step(float dt)
     if (g.st == ST_PLAY) {
         if (g.keys & K_WALK) want = 7.5f;
         else if (g.keys & K_BACK) want = -4.5f;
+        if (held.on && over > 0.4f && want * vdot(spid.f, vsub(lo[held.obj].p, spid.p)) < 0.0f) want *= fm_clampf(1.4f - over, 0.0f, 0.8f);
         if (g.keys & K_LEFT) g.turn -= 2.6f * dt;
         if (g.keys & K_RIGHT) g.turn += 2.6f * dt;
     }
@@ -549,7 +555,20 @@ static void spider_step(float dt)
         for (i = 0; i < 12 && fm_fabsf(left) > 1e-4f; i++) {                 /* short steps: no corner is jumped */
             float s = fm_clampf(left, -0.16f, 0.16f);
             crawl(s);
+            keep_in();
             left -= s;
+        }
+        {                                /* what it stood on pulled from under it: it falls */
+            static uint8_t gone;
+            gone = ray(vmad(spid.p, spid.n, PROBE), vmul(spid.n, -1.0f), PROBE + 0.06f, &h) ? 0u : (uint8_t)(gone + 1u);
+            if (gone >= 2u) {
+                gone = 0;
+                spid.p = vmad(spid.p, spid.n, 0.3f);
+                spid.vel = vmul(spid.n, 2.0f);
+                spid.silk = spid.p;
+                spid.mode = M_AIR;
+                spid.air = 0.0f;
+            }
         }
     } else {
         float l;
@@ -571,20 +590,43 @@ static void spider_step(float dt)
     spid.vf = unit(vmad(spid.vf, spid.vn, -vdot(spid.vf, spid.vn)));
     spid.turning = g.turn > 0.02f || g.turn < -0.02f;
     legs(dt);
-    if (mo.st != CAUGHT && g.job != J_RING && g.st == ST_PLAY) {
-        float r = spid.mode == M_WALK ? 1.0f : 1.7f;
-        v3 e = vsub(mo.p, spid.p);
-        if (vdot(e, e) < r * r) moth_got();
+}
+
+static void done(int next) { chime(); job(next); }
+
+static void jobs(float dt)               /* has it done what the job asks */
+{
+    int i, up = 0;
+    loose_t *k = &lo[L_KEY];
+    for (i = 0; i < ntied; i++) up |= tied[i].taut && !lo[tied[i].obj].ground;
+    g.hung = up ? g.hung + dt : 0.0f;
+    switch (g.job) {
+    case J_GRAB: if (g.did & DID_GRAB) done(J_REEL); break;
+    case J_REEL: if (held.on && len(vsub(lo[held.obj].p, spid.p)) < 3.4f && lo[held.obj].mass < 5.0f) done(J_HANG);
+        else if (g.did & DID_TIE) done(J_HANG);
+        break;
+    case J_HANG: if (g.hung > 0.9f) done(J_CUT); break;
+    case J_CUT: if (g.did & DID_CUT) done(J_KEY); break;
+    case J_KEY: {
+        v3 d = vsub(k->p, KEYHOLE);
+        if (vdot(d, d) < 2.6f) {
+            uint32_t t = (uint32_t)(g.time * 10.0f);
+            char b[28] = "TIME ", *e = num(b + 5, t / 10u);
+            *e++ = '.';
+            num(e, t % 10u);
+            if (!set.best || t < set.best) { set.best = t; set_dirty = 1; put(b, sizeof b, " BEST!"); }
+            done(J_FREE);
+            app_say("CLICK! IT IS OPEN", b);
+            snd(SND_NOISE, 900.0f, 0.5f, 60.0f, 0.0f);
+            snd(SND_TRI, 130.0f, 0.35f, 240.0f, 0.0f);
+        }
+        break; }
+    default: break;
     }
-    if (g.job == J_RING && g.st == ST_PLAY && len(vsub(LOST_RING, spid.p)) < 1.5f) {
-        uint32_t t = (uint32_t)(g.time * 10.0f);
-        char b[28] = "TIME ", *e = num(b + 5, t / 10u);
-        *e++ = '.';
-        num(e, t % 10u);
+    if (!g.ring && len(vsub(LOST_RING, spid.p)) < 1.5f) {
+        g.ring = 1;
         chime();
-        if (!set.best || t < set.best) { set.best = t; set_dirty = 1; put(b, sizeof b, " BEST!"); }
-        job(J_MORE);
-        app_say("THE RING! WELL DONE", b);
+        app_say("THE LOST RING!", "NOBODY TOLD YOU ABOUT THAT");
     }
 }
 
@@ -707,8 +749,7 @@ static void draw_moth(void)
     light_t l;
     float a;
     int i;
-    if (mo.st == CAUGHT || g.job == J_RING)
-        return;
+
     f = mo.st == FLY ? unit(v3_(mo.v.x + 0.01f, 0.0f, mo.v.z)) : v3_(0.6f, 0, 0.8f);
     r = right_of(n, f);
     l.w = l.c = 0.0f;
@@ -728,7 +769,7 @@ static void draw_ring(void)
 {
     light_t l;
     int i;
-    if (g.job != J_RING)
+    if (g.ring)
         return;
     l.w = 215.0f; l.c = 120.0f; l.bright = 0;
     l.wd = unit(v3_(0.2f, 0.8f, -0.5f)); l.cd = l.wd;
@@ -838,7 +879,7 @@ static float view_room(v3 u, float tilt, v3 *dir)
     return l;
 }
 
-static void camera(float dt)
+static void camera_(float dt)
 {
     v3 u, at, d;
     float k, l;
@@ -859,7 +900,7 @@ static void camera(float dt)
         if (vdot(g.cf, g.cf) < 0.01f) g.cf = vmad(right_of(g.cn, spid.f), g.cn, 0.01f);
         g.cf = unit(g.cf);
         g.cp = lerp(g.cp, spid.vp, fm_minf(1.0f, dt * 14.0f));
-        at = vmad(vmad(g.cp, g.cn, 1.0f), g.cf, 1.3f);
+        at = vmad(vmad(g.cp, g.cn, 1.0f + (g.tilt < 0.0f ? -9.0f * g.tilt : 0.0f)), g.cf, 1.3f);     /* tilted right down: it looks up */
         u = vmad(g.cp, g.cn, 0.9f);
         l = view_room(u, g.tilt + g.lift, &d);
         if (l < 2.6f) g.lift = fm_minf(g.lift + dt * 3.0f, 1.3f - g.tilt);   /* cramped: look from higher up */
@@ -887,6 +928,14 @@ static void camera(float dt)
             g.aim_ok = 1;
         }
     }
+}
+
+static void camera(float dt)
+{
+    ray_skip = -2;                       /* (loose things are no wall to it) */
+    camera_(dt);
+    ray_skip = -1;
+    aim_things();
 }
 
 /* =================================================================== words === */
@@ -947,22 +996,43 @@ static void marker(v3 p, uint16_t c)     /* the job, on the screen or at its edg
 
 static void hud(void)
 {
-    static const char *const JOB[3] = {"CATCH THE MOTH", "FIND THE LOST RING", "MORE MOTHS"};
+    static const char *const JOB[6] = {"GRAB THE WOOL", "REEL IT IN: K2", "HANG IT UP", "CUT IT DOWN", "UNLOCK THE DOOR", "THE LIBRARY"};
     uint32_t now = plat_ms();
     char b[32];
     if (g.st == ST_TITLE) {
         big_name(16);
         dim_rows(158, 222);
         mid(162, &FONT_M, "PRESS PLAY", C_WHITE);
-        mid(188, &FONT_XS, "SELECT TURNS   KEYS: WALK BACK JUMP WEB", RGB(214, 206, 190));
+        mid(188, &FONT_XS, "KEYS: WALK BACK JUMP WEB CUT", RGB(214, 206, 190));
         b[0] = 0;
         if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); }
-        else put(b, sizeof b, "THE LIBRARY  -  TEST 3");
+        else put(b, sizeof b, "THE LIBRARY  -  TEST 4");
         mid(204, &FONT_XS, b, RGB(255, 190, 100));
     } else {
-        if (g.job != J_RING && mo.st != CAUGHT) marker(vmad(mo.p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
-        else if (g.job == J_RING && len(vsub(LOST_RING, spid.p)) < 16.0f) marker(vmad(LOST_RING, v3_(0, 1, 0), 1.0f), RGB(255, 214, 120));
-        if (g.aim_ok && spid.mode == M_WALK) {             /* the thread's mark */
+        const char *say = 0;
+        int key = held.on && held.obj == L_KEY;
+        for (int i = 0; i < ntied; i++) key |= tied[i].obj == L_KEY;
+        if (g.job == J_GRAB) marker(vmad(lo[L_WOOL].p, v3_(0, 1, 0), 0.7f), RGB(255, 214, 120));
+        else if (g.job == J_KEY) marker(key ? KEYHOLE : vmad(lo[L_KEY].p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
+        if (spid.mode != M_WALK) ;
+        else if (held.on) say = lo[held.obj].mass > 5.0f ? "K2: GO TO IT   CUT: LET GO" : "WEB: TIE IT THERE   K2: REEL   CUT: LET GO";
+        else if (aim_obj >= 0) say = "WEB: GRAB IT";
+        else if (ntied) say = "WEB: SWING THERE   K2: HOIST   CUT: DROP";
+        else if (g.time < 60.0f) say = "WEB: SWING THERE";
+        if (aim_obj >= 0) {                              /* brackets round what it would catch */
+            float x, y;
+            if (r3_project(lo[aim_obj].p, &x, &y)) {
+                float z = vdot(vsub(lo[aim_obj].p, eng.pos), eng.d);
+                int32_t r = (int32_t)fm_clampf(lo[aim_obj].e.x * 1.3f * FOCAL / z, 6.0f, 60.0f), xi = (int32_t)x, yi = (int32_t)y, l = r / 2;
+                uint16_t c = RGB(255, 236, 170);
+                for (int k = 0; k < 4; k++) {
+                    int32_t cx = xi + (k & 1 ? r : -r), cy = yi + (k & 2 ? r : -r);
+                    cv_rect(k & 1 ? cx - l + 1 : cx, cy, l, 1, c);
+                    cv_rect(cx, k & 2 ? cy - l + 1 : cy, 1, l, c);
+                }
+            }
+        }
+        if (g.aim_ok && spid.mode == M_WALK && aim_obj < 0) {             /* the thread's mark */
             float x, y;
             if (r3_project(g.aim, &x, &y) && x > 4 && y > 4 && x < 236 && y < 236) {
                 int32_t xi = (int32_t)x, yi = (int32_t)y;
@@ -971,7 +1041,7 @@ static void hud(void)
             }
         }
         words(8, 5, &FONT_XS, JOB[g.job], RGB(255, 226, 170));
-        if (g.job == J_MORE) { num(b, (uint32_t)g.caught); words(232 - text_w(&FONT_B, b), 5, &FONT_B, b, C_WHITE); }
+        if (say) { dim_rows(206, 221); mid(206, &FONT_XS, say, RGB(214, 224, 240)); }
         if (now < g.msg_until && g.msg[0][0]) {
             dim_rows(24, 72);
             mid(27, &FONT_M, g.msg[0], C_WHITE);
@@ -1010,8 +1080,8 @@ static void scene(void)                  /* the band eng.y0 .. eng.y1 */
     draw_spider();
     draw_moth();
     draw_ring();
+    loose_draw();
     if (spid.mode != M_WALK) r3_line(vmad(spid.vp, spid.vf, -0.6f), spid.silk, ADD(120, 130, 150));
-    if (g.web_t > 0.0f) r3_line(g.web_a, g.web_b, ADD(140, 150, 170));
     draw_glows();
     if (eng.fast)
         for (int y = eng.y0; y < eng.y1; y += 2) {
@@ -1040,10 +1110,12 @@ void app_frame(void)
     if (g.st != ST_PAUSE) {
         g.t += dt;
         if (g.t > 4000.0f) g.t = 0.0f;
-        if (g.st == ST_PLAY && g.job != J_MORE) g.time += dt;
+        if (g.st == ST_PLAY && g.job != J_FREE) g.time += dt;
         spider_step(dt);
         moth_step(dt);
-        if (g.web_t > 0.0f) g.web_t -= dt;
+        loose_step(dt);
+        if (g.st == ST_PLAY) jobs(dt);
+        for (int k = 0; k < NLOOSE; k++) light_on(lo[k].p, -1, &lo[k].lt, 1.0f);
         light_on(spid.p, spid.surf, &spid.lt, fm_minf(1.0f, dt * 7.0f));
 #ifdef PLAT_HOST
         if (spid.mode == M_WALK) {
@@ -1053,7 +1125,7 @@ void app_frame(void)
             bad_run = ok ? 0 : bad_run + 1;
             if (bad_run == 3) { host_stray++; printf("  stray at %.2f %.2f %.2f n %.0f %.0f %.0f\n", spid.p.x, spid.p.y, spid.p.z, spid.n.x, spid.n.y, spid.n.z); }
             v3 dd = vsub(spid.p, host_was);
-            if ((g.keys & K_WALK) && vdot(dd, dd) < 0.0004f) { if (++host_still == 25) { host_stuck++; printf("  stuck at %.2f %.2f %.2f n %.1f %.1f %.1f f %.2f %.2f %.2f\n", spid.p.x, spid.p.y, spid.p.z, spid.n.x, spid.n.y, spid.n.z, spid.f.x, spid.f.y, spid.f.z); } } else host_still = 0;
+            if ((g.keys & K_WALK) && vdot(dd, dd) < 0.0004f && over < 0.3f) { if (++host_still == 25) { host_stuck++; printf("  stuck at %.2f %.2f %.2f n %.1f %.1f %.1f f %.2f %.2f %.2f\n", spid.p.x, spid.p.y, spid.p.z, spid.n.x, spid.n.y, spid.n.z, spid.f.x, spid.f.y, spid.f.z); } } else host_still = 0;
             host_was = spid.p;
         }
         host_kpx = eng.pixels / 1000u > host_kpx ? eng.pixels / 1000u : host_kpx;
@@ -1067,7 +1139,7 @@ void app_frame(void)
             int32_t tk = (int32_t)(g.t + 0.5f);
             float cl;
             amb_fire = 0.06f + 14.0f / (vdot(a, a) + 45.0f);
-            amb_moth = mo.st == FLY && g.job != J_RING ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
+            amb_moth = mo.st == FLY ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
             amb_cricket = spid.p.z < 6.0f ? 0.8f : 0.4f;
             a = vsub(spid.p, v3_(25.0f, 10.0f, 37.0f));
             cl = 5.0f / (vdot(a, a) + 50.0f);
@@ -1076,7 +1148,7 @@ void app_frame(void)
     }
     camera(dt);
     eng.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
-    r3_look(quads, nquads);
+    loose_faces();
     /* the picture in two bands: while one goes out to the screen the other is drawn, and nobody waits. A band's memory
      * is free once the next one's sending has begun, which itself waits for it (lcd_blit) */
     us = 0;
@@ -1092,7 +1164,7 @@ void app_frame(void)
     }
     g.us_draw = g.us_draw ? g.us_draw + ((int32_t)(us - g.us_draw) >> 3) : us;
     plat_glow(1);
-    plat_leds((g.st == ST_TITLE ? 1u << B_PLAY : 0u) | g.btn, g.st == ST_PLAY ? K_WALK | K_BACK | K_JUMP | K_WEB : 0u);
+    plat_leds((g.st == ST_TITLE ? 1u << B_PLAY : 0u) | g.btn, g.st == ST_PLAY ? K_WALK | K_BACK | K_JUMP | K_WEB | K_CUT : 0u);
     ann_tick(plat_ms());
     if (ann_on() && ann_where()) ann_say(g.st == ST_TITLE ? "DOWN UNDER. PRESS PLAY" : g.spoken, 0, ANN_NOW);
 }
@@ -1161,7 +1233,7 @@ int app_expect(const char *what, int *got)
 {
 #ifdef PLAT_HOST
     struct { const char *n; int v; } E[] = {
-        {"state", g.st}, {"job", g.job}, {"caught", g.caught}, {"mode", spid.mode}, {"steps", (int)spid.steps},
+        {"state", g.st}, {"job", g.job}, {"held", held.on ? held.obj : -1}, {"tied", ntied}, {"aimobj", aim_obj}, {"hung", (int)(g.hung * 10.0f)}, {"keyy", (int)lo[L_KEY].p.y}, {"woolx", (int)lo[L_WOOL].p.x}, {"ring", g.ring}, {"mode", spid.mode}, {"steps", (int)spid.steps},
         {"x", (int)spid.p.x}, {"y", (int)spid.p.y}, {"z", (int)spid.p.z}, {"nx", (int)(spid.n.x * 1.01f)}, {"ny", (int)(spid.n.y * 1.01f)}, {"nz", (int)(spid.n.z * 1.01f)},
         {"quads", nquads == ASSET_QUADS && nlux == ASSET_LUX}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)eng.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
     };
@@ -1180,7 +1252,30 @@ int app_expect(const char *what, int *got)
         *got = k;
         return 1;
     }
-    if (!strcmp(what, "ring")) { g.job = J_RING; *got = 1; return 1; }
+    if (!strncmp(what, "near", 4)) {     /* nearN: stand it a little way from thing N, looking at it */
+        int i = what[4] - '0';
+        hit_t h;
+        v3 d = i == L_KEY ? v3_(0.9f, 0, -0.45f) : v3_(0.5f, 0, 0.86f);
+        ray_skip = -2;
+        ray(vadd(vmad(lo[i].p, d, i == L_KEY ? 2.4f : 4.5f), v3_(0, 1.5f, 0)), v3_(0, -1, 0), 40, &h);
+        ray_skip = -1;
+        place();
+        spid.p = h.p; spid.n = h.n; spid.surf = h.surf; spid.f = unit(vmul(d, -1.0f)); spid.vp = spid.p; spid.vf = spid.f; g.cp = spid.p; g.cf = spid.f; g.cn = spid.n = h.n;
+        for (int k = 0; k < NLEG; k++) spid.ft[k].at = rest_foot(k, 0);
+        *got = 1;
+        return 1;
+    }
+    if (!strncmp(what, "grab", 4)) { grab(what[4] - '0'); *got = 1; return 1; }
+    if (!strcmp(what, "overdoor")) { tie(v3_(0.62f, 19.5f, 24.1f)); *got = 1; return 1; }
+    if (!strcmp(what, "tochance")) { v3 a = v3_(20.0f, 26.6f, 20.0f); tie(a); *got = 1; return 1; }
+    if (!strcmp(what, "inside")) {       /* things that have got out of the room, or into something */
+        *got = 0;
+        for (int i = 0; i < NLOOSE; i++) {
+            v3 p = lo[i].p;
+            if (p.x < 0.1f || p.x > 51.9f || p.y < 0.1f || p.y > 27.9f || p.z < 0.1f || p.z > 39.9f || p.x != p.x) (*got)++;
+        }
+        return 1;
+    }
     for (unsigned i = 0; i < sizeof E / sizeof E[0]; i++)
         if (!strcmp(what, E[i].n)) { *got = E[i].v; return 1; }
 #endif

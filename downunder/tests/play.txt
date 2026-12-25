@@ -4,23 +4,69 @@ expect quads 1
 expect state 0
 shot title.png
 tap PLAY
-wait 400
+wait 1500
 expect state 1
 expect job 0
-# it walks, and its feet step
-key 0 down
+# the wool is in view from the start: grab it
+shot p0.png
+expect aimobj 0
+tapkey 6
+wait 200
+expect held 0
+expect job 1
+shot p1.png
+# reel it in
+turn K2 12
+wait 700
+turn K2 12
 wait 900
-key 0 up
-expect stuck 0
-shot walk.png
-# the ceiling: it holds on upside down, and a jump lets go and lands it
+expect job 2
+shot p2.png
+# hang it from a beam, then cut it down
+expect tochance 1
+expect tied 1
+turn K2 25
+wait 900
+turn K2 12
+wait 1800
+expect job 3
+shot p3.png
+tapkey 7
+wait 1600
+expect tied 0
+expect job 4
+expect inside 0
+# the key: thrown a thread, tied over the door, hoisted to the lock
+expect grab2 1
+expect overdoor 1
+turn K2 25
+wait 1200
+turn K2 6
+wait 1200
+shot p4.png
+expect pose1 1
+wait 900
+turn K2 4
+wait 700
+turn K2 4
+wait 700
+turn K2 4
+wait 700
+turn K2 4
+wait 700
+turn K2 4
+wait 700
+expect job 5
+shot p5.png
+expect inside 0
+# it walks; the ceiling: upside down, a jump lets go
 expect pose2 2
 wait 300
 expect ny -1
 tapkey 4
 wait 1800
 expect mode 0
-# a wall: it holds on, and a thread takes it away and lands it
+# a thread to swing on
 expect pose1 1
 wait 400
 expect nx 1
@@ -29,14 +75,12 @@ wait 40
 expect mode 2
 wait 2500
 expect mode 0
-# the ring, on top of the bookcase
-expect ring 1
+# the hidden ring
 expect pose4 4
 key 0 down
 wait 1300
 key 0 up
-expect job 2
-shot ring.png
+expect ring 1
 # pause, home, and the best time kept
 tap PLAY
 wait 100

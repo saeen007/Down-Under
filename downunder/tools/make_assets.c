@@ -152,6 +152,29 @@ static void textures(void)
         if (v > 0.72f && fbm(u, v, 12, 113) > 0.55f) p = P(GREEN, 3);
         (void)s; tex[T_PAINT][y * 64 + x] = p;
     }
+    EACH { UV;                                           /* a toy block: a letter in a frame */
+        int m = x < 63 - x ? x : 63 - x, e = y < 63 - y ? y : 63 - y, k = m < e ? m : e, in = 0;
+        float s = 4.6f + noise(u * 4, v * 40, 64, 181) * 1.8f - 0.6f, ax = fabsf(x - 31.5f), yy = y - 14.0f;
+        uint8_t p = P(CREAM, s - 0.4f);
+        if (k < 6) p = P(RED, 4.4f + noise(u * 9, v * 9, 9, 182) * 1.5f);
+        if (k == 6 || k == 7) p = P(GOLD, 4);
+        if (yy >= 0 && yy < 36) { float w = yy * 0.42f; in = (ax < w + 3 && ax > w - 4) || (yy > 20 && yy < 26 && ax < w); }
+        if (in) p = P(BLUE, 4.2f);
+        tex[T_TOY][y * 64 + x] = p;
+    }
+    EACH { UV;                                           /* an old book's cover */
+        int m = x < 63 - x ? x : 63 - x, e = y < 63 - y ? y : 63 - y, k = m < e ? m : e;
+        float dx = x - 31.5f, dy = y - 31.5f, r = sqrtf(dx * dx + dy * dy);
+        uint8_t p = P(GREEN, 3.4f + fbm(u, v, 16, 191) * 2.4f - 0.8f);
+        if (k == 5 || k == 8) p = P(GOLD, 4.4f);
+        if ((r > 9 && r < 11) || (r < 9 && (fabsf(dx) < 1.2f || fabsf(dy) < 1.2f))) p = P(GOLD, 4.8f);
+        if (x < 3) p = P(MAHOG, 2);
+        tex[T_COVER][y * 64 + x] = p;
+    }
+    EACH { UV;                                           /* wool wound three ways */
+        float s = 3.6f + 1.9f * sinf((v < 0.33f ? v * 9 + u * 2 : v < 0.66f ? v * 7 - u * 4 : v * 8 + u * 5) * 6.2832f) + (hash2(x, y, 201) - 0.5f) * 1.2f;
+        skin[S_WOOL][y * 64 + x] = P(RED, s + 0.8f);
+    }
     memset(tex[T_FIRE], 255, 4096);                      /* (the game draws it) */
 
     EACH { UV;                                           /* the globe: v 0 the north */

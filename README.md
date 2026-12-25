@@ -8,18 +8,25 @@ A 3D game for the M-VAVE FM-1. You are a huntsman spider in a big old Australian
 
 | Control | What it does |
 |---|---|
-| PLAY | start, pause |
-| HOME | title page (saves your best time) |
+| PLAY, HOME | start and pause; title page (saves your best time) |
 | SELECT | turn |
-| K1 | tilt the view |
-| K2 | view nearer or further |
-| K3 | frame rate numbers on or off |
+| K1 | tilt the view: anticlockwise looks up |
+| K2 | the reel: clockwise winds the thread in, or hoists what you tied last |
+| K3 | view nearer or further |
 | K4 | detail: FINE or FAST |
-| Four lowest white keys | walk, back, jump, web |
-| Four highest white keys | the same, from the right: walk, back, jump, web |
+| PRESET | the frame rate line on or off |
+| Five lowest white keys | walk, back, jump, web, cut |
+| Five highest white keys | the same, from the right |
 | Lowest black keys | turn left, turn right |
 
-You can walk on every surface. The web pulls you to the small cross; aimed near the moth, it catches it. A resting moth feels footsteps, so stop short and jump or shoot.
+## The web
+
+- **WEB** with a thing in the brackets grabs it. With nothing there, it swings you to the small cross.
+- **K2** reels the thing in or lets it out. Something too heavy pulls you to it instead.
+- **WEB** while holding a thing ties your end of the thread where the cross is. K2 then hoists it from wherever you are.
+- **CUT** lets go of what you hold, or drops what you tied last.
+
+You can walk on every surface, and stand on the loose things. The library's puzzle: get the brass key from the desk to the lock.
 
 ## Build
 

@@ -6,8 +6,8 @@
 #include "r3d.h"
 #include "fastmath.h"
 
-enum { T_FLOOR, T_PAPER, T_PANEL, T_BOOKS, T_RUG, T_PLASTER, T_STONE, T_WOOD, T_LEATHER, T_CLOTH, T_WINDOW, T_FIRE, T_PAINT, NTEX };
-enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, NSKIN };   /* the ellipsoids' pictures */
+enum { T_FLOOR, T_PAPER, T_PANEL, T_BOOKS, T_RUG, T_PLASTER, T_STONE, T_WOOD, T_LEATHER, T_CLOTH, T_WINDOW, T_FIRE, T_PAINT, T_TOY, T_COVER, NTEX };
+enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOOL, NSKIN };   /* the ellipsoids' pictures */
 
 #define RX 520
 #define RY 280
@@ -95,6 +95,9 @@ static face_t quads[MAXQ];
 static int nquads, nlux;
 static int16_t surf_quad[NSURF];         /* -1: hidden */
 static float bx[NBOX][6];
+#define NLOOSE 4
+static float lbox[NLOOSE][6];            /* the loose things' boxes (web.h), solid too: surf -2 - i */
+static int nlbox, ray_skip = -1;         /* how many; one not to meet; -2: none of them */
 
 /* the way each axis' faces lie: across, up */
 static const uint8_t FACE_U[3] = {2, 0, 0}, FACE_V[3] = {1, 2, 1};
@@ -229,11 +232,11 @@ static int ray(v3 o, v3 d, float tmax, hit_t *h)
             h->surf = NBOX * 6 + 2 + ((s >> 1) == 0 ? (s & 1) : 2 + (s & 1)) * 2 + (y > WAIN * 0.1f);
         s ^= 1;                          /* it faces the room */
     }
-    for (i = 0; i < NBOX; i++) {
-        const float *b = bx[i];
+    for (i = 0; i < NBOX + nlbox; i++) {
+        const float *b = i < NBOX ? bx[i] : lbox[i - NBOX];
         float lo = -1e9f, hi = h->t;
         int ka = 0;
-        if (BOXES[i].flags & BF_GHOST)
+        if (i < NBOX ? (BOXES[i].flags & BF_GHOST) != 0 : ray_skip == -2 || ray_skip == i - NBOX)
             continue;
         for (k = 0; k < 3; k++) {
             float a0 = (b[k] - po[k]) * id[k], a1 = (b[k + 3] - po[k]) * id[k];
@@ -247,7 +250,7 @@ static int ray(v3 o, v3 d, float tmax, hit_t *h)
             continue;
         h->t = lo;
         s = ka * 2 + (id[ka] < 0.0f);
-        h->surf = i * 6 + s;
+        h->surf = i < NBOX ? i * 6 + s : -2 - (i - NBOX);
         got = 1;
     }
     if (got) {
