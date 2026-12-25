@@ -122,16 +122,14 @@ static inline uint32_t light_at(const uint16_t *lm, int lw, int lh, float s, flo
         zi += dz; u += du; v += dv; l += dlt;                                                                          \
     } while (0)
 
-static void quad(const face_t *q, v3 o)  /* o: its corner in view space */
+static void quad(const face_t *q, v3 o, v3 a, v3 b)            /* its corner and sides in view space */
 {
     const uint8_t *tex = eng.tex + (uint32_t)q->tex * TEX_BYTES;
     const uint16_t *lut = eng.lut, *lm = eng.lm + q->lm;
-    v3 a, b, p[4], n1, ns, nt;
+    v3 p[4], n1, ns, nt;
     uint32_t dz;
     float det, iz_x, iz_y, iz_0, s_x, s_y, s_0, t_x, t_y, t_0, k = 1.0f / FOCAL;
     int y, step = eng.fast ? 2 : 1, lw = q->lw, lh = q->lh;
-    a = v3_(ax(eng.r, q->au) * q->a, ax(eng.u, q->au) * q->a, ax(eng.d, q->au) * q->a);
-    b = v3_(ax(eng.r, q->av) * q->b, ax(eng.u, q->av) * q->b, ax(eng.d, q->av) * q->b);
     p[0] = o;
     p[1] = vadd(o, a);
     p[2] = vadd(p[1], b);
@@ -246,7 +244,7 @@ void r3_look(const face_t *qs, int nq)
         const face_t *q = &qs[i];
         float s = ax(eng.pos, q->an) - q->o[q->an], zmin, zmax, w, h;
         v3 o, a, b, c;
-        if (q->neg ? s >= 0.0f : s <= 0.0f)
+        if ((q->flags & QF_OFF) || (q->neg ? s >= 0.0f : s <= 0.0f))
             continue;                                    /* seen from behind */
         o = view(v3_(q->o[0], q->o[1], q->o[2]));
         a = v3_(ax(eng.r, q->au) * q->a, ax(eng.u, q->au) * q->a, ax(eng.d, q->au) * q->a);
@@ -286,8 +284,21 @@ void r3_look(const face_t *qs, int nq)
 
 void r3_quads(const face_t *qs)
 {
-    for (int i = 0; i < nvis; i++)
-        quad(&qs[vis[order[i]]], vo[order[i]]);
+    for (int i = 0; i < nvis; i++) {
+        const face_t *q = &qs[vis[order[i]]];
+        quad(q, vo[order[i]], v3_(ax(eng.r, q->au) * q->a, ax(eng.u, q->au) * q->a, ax(eng.d, q->au) * q->a),
+             v3_(ax(eng.r, q->av) * q->b, ax(eng.u, q->av) * q->b, ax(eng.d, q->av) * q->b));
+    }
+}
+
+void r3_panel(const face_t *q, v3 o, v3 a, v3 b, int cull)
+{
+    if (cull) {
+        float s = vdot(vsub(eng.pos, o), vcross(a, b));
+        if (cull > 0 ? s <= 0.0f : s >= 0.0f)
+            return;
+    }
+    quad(q, view(o), view_dir(a), view_dir(b));
 }
 
 /* -------------------------------------------------------------- ellipsoids --- */

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * DOWN UNDER: loose things and the web. Things are upright boxes with weight (the wool a ball) that fall, stack and are
  * dragged; a thread holds a thing to the spider or to a fixed point, slack or taut. Part of app.c, after the game's state. */
-enum { L_WOOL, L_BLOCK, L_KEY, L_BOOK };
+enum { L_WOOL, L_BLOCK, L_KEY, L_BOOK, L_PAN, L_ONION, L_MUG, L_IRON };          /* four to a room */
+static int kind(int i) { return room * NLOOSE + i; }
 #define NTHREAD 6                        /* tied at once; the oldest goes first */
 typedef struct {
     v3 p, v, e;                          /* the middle, its speed, half its size */
@@ -15,7 +16,8 @@ typedef struct { v3 at; int obj; float len; uint8_t on, taut; } thread_t;
 static thread_t tied[NTHREAD], held;     /* held.on: a thread from the spider to held.obj */
 static int ntied, aim_obj;               /* the newest tied one is the last; what the web would catch, -1 nothing */
 static float over;                       /* how far the held thing lags past its thread */
-#define KEYHOLE v3_(0.8f, 9.4f, 24.1f)
+#define KEYHOLE v3_(0.8f, 9.4f, 24.1f)   /* the library door's */
+#define HANDLE v3_(8.35f, 9.75f, 21.6f)  /* the refrigerator's: where a thread sits on it */
 
 static void light_on(v3 p, int surf, light_t *l, float k);
 static const uint8_t *skin(int i);
@@ -29,14 +31,15 @@ static void loose_box(int i)
 
 static void loose_place(void)
 {
-    static const struct { float x, y, z, ex, ey, ez, m; } S[NLOOSE] = {
+    static const struct { float x, y, z, ex, ey, ez, m; } S[NROOM * NLOOSE] = {
         {21.5f, 0.9f, 18.5f, 0.65f, 0.65f, 0.65f, 0.6f}, {30.0f, 1.1f, 15.5f, 0.85f, 0.85f, 0.85f, 1.6f},
-        {13.6f, 7.8f, 9.4f, 0.42f, 0.2f, 0.42f, 1.0f}, {9.5f, 0.5f, 31.0f, 1.6f, 0.45f, 1.2f, 9.0f}};
+        {13.6f, 7.8f, 9.4f, 0.42f, 0.2f, 0.42f, 1.0f}, {9.5f, 0.5f, 31.0f, 1.6f, 0.45f, 1.2f, 9.0f},
+        {27.4f, 10.1f, 35.6f, 0.8f, 0.3f, 0.8f, 2.0f}, {25.0f, 8.8f, 18.0f, 0.55f, 0.55f, 0.55f, 1.0f}, {43.0f, 13.9f, 1.6f, 0.42f, 0.5f, 0.42f, 1.2f}, {17.0f, 0.8f, 28.0f, 0.75f, 0.75f, 0.75f, 9.0f}};
     for (int i = 0; i < NLOOSE; i++) {
-        lo[i].p = v3_(S[i].x, S[i].y, S[i].z);
-        lo[i].e = v3_(S[i].ex, S[i].ey, S[i].ez);
+        lo[i].p = v3_(S[kind(i)].x, S[kind(i)].y, S[kind(i)].z);
+        lo[i].e = v3_(S[kind(i)].ex, S[kind(i)].ey, S[kind(i)].ez);
         lo[i].v = v3_(0, 0, 0);
-        lo[i].mass = S[i].m;
+        lo[i].mass = S[kind(i)].m;
         lo[i].still = 0.0f;
         lo[i].ground = lo[i].shut = 0;
         lo[i].bx = v3_(1, 0, 0);
@@ -111,7 +114,7 @@ static void loose_step(float dt)
             int tight = 0;
             for (j = 0; j < ntied; j++) if (tied[j].obj == i) { pull(&tied[j], tied[j].at, h); tight |= tied[j].taut; }
             if (held.on && held.obj == i) { pull(&held, hand, h); tight |= held.taut; }
-            if (o->still > 0.6f)
+            if (o->still > 0.6f || o->shut)
                 continue;                                /* asleep: nothing to work out */
             o->v.y -= 21.0f * h;
             drag = o->ground ? 1.0f - (tight ? 3.0f : 7.0f) * h : 1.0f - 0.45f * h;
@@ -121,8 +124,14 @@ static void loose_step(float dt)
             o->ground = 0;
             for (j = 0; j < NBOX; j++)
                 if (!(BOXES[j].flags & BF_GHOST)) push_out(o, bx[j], 1.0f);
+            if (room == 1) {                             /* the kettle is a box to them */
+                float b[6];
+                v3 c = BALL(0);
+                b[0] = c.x - 1.2f; b[1] = c.y - 1.2f; b[2] = c.z - 1.2f; b[3] = c.x + 1.2f; b[4] = c.y + 1.2f; b[5] = c.z + 1.2f;
+                push_out(o, b, 1.0f);
+            }
             for (j = 0; j < NLOOSE; j++)
-                if (j != i) {
+                if (j != i && !lo[j].shut) {
                     push_out(o, lbox[j], 1.0f);
                     if (lo[j].still > 0.6f && len(vsub(lo[j].p, o->p)) < 2.6f && vdot(o->v, o->v) > 4.0f) lo[j].still = 0.0f;
                 }
@@ -151,13 +160,13 @@ static void loose_step(float dt)
             spid.vp = vadd(spid.vp, m);
             for (j = 0; j < NLEG; j++) { spid.ft[j].at = vadd(spid.ft[j].at, m); spid.ft[j].from = vadd(spid.ft[j].from, m); spid.ft[j].to = vadd(spid.ft[j].to, m); }
         }
-        if (i == L_WOOL && o->ground && q > 1e-6f) {           /* it rolls */
+        if ((kind(i) == L_WOOL || kind(i) == L_ONION) && o->ground && q > 1e-6f) {           /* it rolls */
             v3 w = vmul(v3_(m.z, 0.0f, -m.x), 1.0f / o->e.x);
             o->bx = unit(vadd(o->bx, vcross(w, o->bx)));
             o->bz = vadd(o->bz, vcross(w, o->bz));
             o->bz = unit(vmad(o->bz, o->bx, -vdot(o->bz, o->bx)));
         }
-        if (i == L_KEY) {                                      /* it hangs by its ring, or lies the way it was pulled */
+        if (kind(i) == L_KEY || kind(i) == L_PAN) {                                      /* it hangs by its ring, or lies the way it was pulled */
             v3 a = o->bz;
             for (j = 0; j < ntied; j++) if (tied[j].obj == i && tied[j].taut && !o->ground) a = unit(vsub(o->p, tied[j].at));
             if (held.on && held.obj == i && held.taut) a = unit(vsub(o->p, hand));
@@ -189,6 +198,27 @@ static void aim_things(void)
         best = a;
         aim_obj = i;
     }
+}
+
+/* a thing done with: out of the way of everything */
+static void put_by(int i)
+{
+    int j, n = 0;
+    lo[i].shut = 1;
+    for (j = 0; j < 6; j++) lbox[i][j] = -60.0f + (float)(j / 3);
+    if (held.on && held.obj == i) held.on = 0;
+    for (j = 0; j < ntied; j++) if (tied[j].obj != i) tied[n++] = tied[j];
+    ntied = n;
+}
+
+/* what hangs from the refrigerator's lever, clear of the floor */
+static float load_on_handle(void)
+{
+    float w = 0.0f;
+    for (int i = 0; i < NLOOSE; i++)
+        for (int j = 0; j < ntied; j++)
+            if (tied[j].obj == i && len(vsub(tied[j].at, HANDLE)) < 0.5f && lo[i].p.y - lo[i].e.y > 0.25f) { w += lo[i].mass; break; }
+    return w;
 }
 
 static void grab(int i)
@@ -254,38 +284,79 @@ static void reel(int32_t d)              /* the knob: clockwise winds in */
 }
 
 /* ------------------------------------------------------------------ drawing --- */
-static void loose_faces(void)            /* the block and the book: faces at the end of the room's own */
+/* the room's faces, and at their end those of its loose boxes and of what shows through the doorway */
+static void loose_faces(void)
 {
-    static const uint8_t THING[2] = {L_BLOCK, L_BOOK};
-    int k, f, n = nquads;
-    for (k = 0; k < 2; k++) {
-        const loose_t *o = &lo[THING[k]];
-        uint16_t lux;
+    int k, f, n = nquads, lm = ASSET_LUX;
+    for (k = 0; k < NLOOSE; k++) {
+        const loose_t *o = &lo[k];
+        int what = kind(k);
+        if (what != L_BLOCK && what != L_BOOK && what != L_IRON)
+            continue;
         for (f = 0; f < 6; f++) {
-            int an = f >> 1, pos = f & 1, au = FACE_U[an], av = FACE_V[an];
+            int an = f >> 1, pos = f & 1, au = FACE_U[an], av = FACE_V[an], t;
             face_t *q = &quads[n++];
-            float w, c, dw, dc;
-            v3 nn = v3_(an == 0 ? (pos ? 1.0f : -1.0f) : 0, an == 1 ? (pos ? 1.0f : -1.0f) : 0, an == 2 ? (pos ? 1.0f : -1.0f) : 0);
-            const float *b = lbox[THING[k]];
+            float w, c, s = pos ? 1.0f : -1.0f;
+            v3 nn = v3_(an == 0 ? s : 0, an == 1 ? s : 0, an == 2 ? s : 0);
+            const float *b = lbox[k];
+            uint16_t lux;
             q->o[0] = b[0]; q->o[1] = b[1]; q->o[2] = b[2];
             q->o[an] = b[pos ? an + 3 : an];
             q->a = b[au + 3] - b[au]; q->b = b[av + 3] - b[av];
             q->au = (uint8_t)au; q->av = (uint8_t)av; q->an = (uint8_t)an; q->neg = (uint8_t)!pos;
             q->flags = 0;
             q->u0 = 0.2f; q->su = 63.0f; q->v0 = 63.2f; q->sv = -63.0f;
-            q->tex = THING[k] == L_BLOCK ? T_TOY : an == 1 ? T_COVER : T_PLASTER;
-            if (an == 0 && !pos && THING[k] == L_BOOK) q->tex = T_COVER;
-            dw = fm_maxf(vdot(nn, o->lt.wd), 0.0f);
-            dc = fm_maxf(vdot(nn, o->lt.cd), 0.0f);
-            w = fm_minf(o->lt.w * (0.45f + 0.65f * dw), 240.0f);
-            c = fm_minf(o->lt.c * (0.5f + 0.6f * dc), 224.0f);
+            t = what == L_BLOCK ? T_TOY : what == L_IRON ? T_IRON : an == 1 || (an == 0 && !pos) ? T_COVER : T_PLASTER;
+            q->tex = (uint8_t)slot_of(t);
+            w = fm_minf(o->lt.w * (0.45f + 0.65f * fm_maxf(vdot(nn, o->lt.wd), 0.0f)), 240.0f);
+            c = fm_minf(o->lt.c * (0.5f + 0.6f * fm_maxf(vdot(nn, o->lt.cd), 0.0f)), 224.0f);
             lux = (uint16_t)((uint32_t)(int)w << 8 | (uint32_t)(int)c);
-            q->lm = (uint16_t)(ASSET_LUX + (uint32_t)(k * 6 + f) * 4u);
+            q->lm = (uint16_t)lm;
             q->lw = q->lh = 2;
-            lightmap[q->lm] = lightmap[q->lm + 1] = lightmap[q->lm + 2] = lightmap[q->lm + 3] = lux;
+            lightmap[lm] = lightmap[lm + 1] = lightmap[lm + 2] = lightmap[lm + 3] = lux;
+            lm += 4;
         }
     }
+    if (room == 1 || leaf_a > 0.0f) {                          /* the other room, seen from this one */
+        face_t *q = &quads[n++];
+        q->o[0] = room == 1 ? 51.7f : 0.29f; q->o[1] = 0.0f; q->o[2] = 17.0f;
+        q->a = 8.0f; q->b = 19.0f;
+        q->au = 2; q->av = 1; q->an = 0; q->neg = (uint8_t)(room == 1);
+        q->flags = QF_BRIGHT;
+        q->u0 = 0.2f; q->su = 63.0f; q->v0 = 63.2f; q->sv = -63.0f;
+        q->tex = (uint8_t)slot_of(room == 1 ? T_VIEWL : T_VIEWK);
+        q->lm = 0;
+        q->lw = q->lh = 2;
+    }
     r3_look(quads, n);
+}
+
+static v3 swing(v3 p, int turn)          /* a point (or with turn a direction) of the opening door, as far as it is open */
+{
+    float a = leaf_a * 1.5708f, c = fm_cosf(a), s = fm_sinf(a), hx = turn ? 0.0f : ROOMS[room].hinge[0], hz = turn ? 0.0f : ROOMS[room].hinge[1], x = p.x - hx, z = p.z - hz;
+    return v3_(hx + x * c + z * s, p.y, hz - x * s + z * c);
+}
+
+static void leaf_draw(void)
+{
+    static const v3 AX[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    int part = 0;
+    for (int i = 0; i < NBOX; i++) {
+        if (!(BOXES[i].flags & BF_LEAF))
+            continue;
+        for (int f = 0; f < 6; f++) {
+            const face_t *q;
+            v3 o, a, b;
+            if (surf_quad[i * 6 + f] < 0) continue;
+            q = &quads[surf_quad[i * 6 + f]];
+            o = v3_(q->o[0], q->o[1], q->o[2]);
+            if (part == 1) o.y -= g.sag;                          /* the lever gives under a load */
+            a = swing(vmul(AX[q->au], q->a), 1);
+            b = swing(vmul(AX[q->av], q->b), 1);
+            r3_panel(q, swing(o, 0), a, b, room == 0 ? 0 : (q->an == 2) != q->neg ? 1 : -1);
+        }
+        part++;
+    }
 }
 
 static void silk(v3 a, v3 b, float slack, uint32_t c)          /* a thread, sagging as far as it is loose */
@@ -305,21 +376,20 @@ static void silk(v3 a, v3 b, float slack, uint32_t c)          /* a thread, sagg
 
 static v3 knot(int i)                    /* where a thread meets a thing */
 {
-    return i == L_KEY ? vmad(lo[i].p, lo[i].bz, -0.42f) : vadd(lo[i].p, v3_(0, lo[i].e.y * 0.9f, 0));
+    if (kind(i) == L_PAN) return vmad(lo[i].p, lo[i].bz, -1.65f);
+    return kind(i) == L_KEY ? vmad(lo[i].p, lo[i].bz, -0.42f) : vadd(lo[i].p, v3_(0, lo[i].e.y * 0.9f, 0));
 }
 
-static void loose_draw(void)
+static void draw_ball(const loose_t *o, const uint8_t *t)
 {
-    int i, j;
-    loose_t *o = &lo[L_WOOL];
-    v3 y = vcross(o->bz, o->bx), k, s, f;
-    r3_ellipsoid(o->p, vmul(o->bx, 0.67f), vmul(y, 0.67f), vmul(o->bz, 0.67f), skin(S_WOOL), 1, &o->lt);
-    o = &lo[L_KEY];
-    f = o->bz;                                                 /* the ring, the stem, two teeth */
-    s = vcross(f, fm_fabsf(f.y) > 0.8f ? v3_(0, 0, 1) : v3_(0, 1, 0));
-    s = unit(s);
-    k = vcross(f, s);
-    for (i = 0; i < 8; i++) {
+    float r = o->e.x + 0.02f;
+    r3_ellipsoid(o->p, vmul(o->bx, r), vmul(vcross(o->bz, o->bx), r), vmul(o->bz, r), t, 1, &o->lt);
+}
+static void draw_key(const loose_t *o)
+{
+    v3 f = o->bz, s = unit(vcross(f, fm_fabsf(f.y) > 0.8f ? v3_(0, 0, 1) : v3_(0, 1, 0))), k = vcross(f, s);
+    int i;
+    for (i = 0; i < 8; i++) {                                  /* the ring, the stem, two teeth */
         float a = (float)i * 0.7854f, c = fm_cosf(a), n = fm_sinf(a);
         v3 r = vadd(vmul(f, c), vmul(s, n)), t = vadd(vmul(f, -n), vmul(s, c));
         r3_ellipsoid(vadd(vmad(o->p, f, -0.28f), vmul(r, 0.23f)), vmul(r, 0.062f), vmul(k, 0.062f), vmul(t, 0.115f), skin(S_GOLD), 0, &o->lt);
@@ -327,18 +397,51 @@ static void loose_draw(void)
     r3_ellipsoid(vmad(o->p, f, 0.42f), vmul(s, 0.07f), vmul(k, 0.07f), vmul(f, 0.52f), skin(S_GOLD), 0, &o->lt);
     for (i = 0; i < 2; i++)
         r3_ellipsoid(vmad(vmad(o->p, f, 0.62f + 0.2f * (float)i), s, 0.14f), vmul(f, 0.06f), vmul(k, 0.05f), vmul(s, 0.16f), skin(S_GOLD), 0, &o->lt);
+}
+static void draw_pan(const loose_t *o)   /* a copper pan, its handle back along the thread */
+{
+    v3 f = o->bz, s = unit(vcross(f, fm_fabsf(f.y) > 0.8f ? v3_(1, 0, 0) : v3_(0, 1, 0))), k = vcross(f, s);
+    r3_ellipsoid(o->p, vmul(s, 0.82f), vmul(k, 0.27f), vmul(f, 0.82f), skin(S_COPPER), 0, &o->lt);
+    r3_ellipsoid(vmad(o->p, k, 0.12f), vmul(s, 0.66f), vmul(k, 0.2f), vmul(f, 0.66f), skin(S_IRONS), 0, &o->lt);
+    r3_ellipsoid(vmad(o->p, f, -1.2f), vmul(s, 0.1f), vmul(k, 0.07f), vmul(f, 0.52f), skin(S_IRONS), 0, &o->lt);
+}
+static void draw_mug(const loose_t *o)
+{
+    static const float HX[4] = {0.44f, 0.58f, 0.58f, 0.44f}, HY[4] = {0.24f, 0.11f, -0.07f, -0.2f};
+    r3_ellipsoid(o->p, v3_(0.42f, 0, 0), v3_(0, 0.52f, 0), v3_(0, 0, 0.42f), skin(S_MUG), 1, &o->lt);
+    r3_ellipsoid(vadd(o->p, v3_(0, 0.4f, 0)), v3_(0.3f, 0, 0), v3_(0, 0.09f, 0), v3_(0, 0, 0.3f), skin(S_IRONS), 0, &o->lt);
+    for (int i = 0; i < 4; i++) r3_ellipsoid(vadd(o->p, v3_(HX[i], HY[i], 0)), v3_(0.09f, 0, 0), v3_(0, 0.11f, 0), v3_(0, 0, 0.06f), skin(S_MUG), 0, &o->lt);
+}
+
+static void loose_draw(void)
+{
+    int i, j;
+    loose_t *o;
+    for (i = 0; i < NLOOSE; i++) {
+        o = &lo[i];
+        if (o->shut) continue;
+        switch (kind(i)) {
+        case L_WOOL: draw_ball(o, skin(S_WOOL)); break;
+        case L_ONION: draw_ball(o, skin(S_ONION)); break;
+        case L_KEY: draw_key(o); break;
+        case L_PAN: draw_pan(o); break;
+        case L_MUG: draw_mug(o); break;
+        default: break;                                        /* (boxes are drawn with the room) */
+        }
+    }
     for (i = 0; i < NLOOSE; i++) {                             /* each one's shadow, straight below */
         static const float C8[8] = {1, 0.707f, 0, -0.707f, -1, -0.707f, 0, 0.707f};
         hit_t h;
         v3 p[8];
         o = &lo[i];
+        if (o->shut) continue;
         ray_skip = i;
         if (ray(o->p, v3_(0, -1, 0), 30.0f, &h) && h.n.y > 0.9f) {
             float r = 1.12f + 0.02f * h.t;
             h.p.y += 0.004f;
             for (j = 0; j < 8; j++) {
                 float c = C8[j] * r, n = C8[(j + 6) & 7] * r;
-                if (i == L_BLOCK || i == L_BOOK) { c = fm_clampf(c * 1.42f, -r, r); n = fm_clampf(n * 1.42f, -r, r); }
+                if (kind(i) == L_BLOCK || kind(i) == L_BOOK || kind(i) == L_IRON) { c = fm_clampf(c * 1.42f, -r, r); n = fm_clampf(n * 1.42f, -r, r); }
                 p[j] = vadd(h.p, v3_(c * o->e.x, 0, n * o->e.z));
             }
             r3_shadow(p, 8);

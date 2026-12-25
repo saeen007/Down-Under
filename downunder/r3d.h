@@ -24,6 +24,7 @@ static inline v3 vcross(v3 a, v3 b) { return v3_(a.y * b.z - a.z * b.y, a.z * b.
 
 #define QF_BRIGHT 1u                     /* lit by itself */
 #define QF_HOLES 2u                      /* texel 255 is not drawn */
+#define QF_OFF 8u                        /* not drawn with the room: part of a door that swings */
 #define QF_COOL 4u                       /* lit by itself, in moonlight */
 typedef struct {                         /* an axis-aligned rectangle: o + s a (axis au) + t b (axis av), s and t 0..1 */
     float o[3], a, b;
@@ -62,4 +63,5 @@ void r3_line(v3 a, v3 b, uint32_t add);
 void r3_dot(v3 p, uint32_t add);
 void r3_glow(v3 p, float radius, uint32_t add);
 int r3_project(v3 p, float *x, float *y);   /* 1: in front of the camera */
+void r3_panel(const face_t *q, v3 o, v3 a, v3 b, int cull);      /* a face of its own placing: corner and two sides. cull: +1, -1 the side a x b shows; 0 both */
 #define ADD(r, g, b) ((uint32_t)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))

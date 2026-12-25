@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * DOWN UNDER: the library. A room is a list of boxes (tenths of a unit); their faces become quads with a place in the light
+ * DOWN UNDER: the rooms: 0 the library, 1 the kitchen behind its door. A room is a list of boxes (tenths of a unit); their faces become quads with a place in the light
  * map. tools/make_assets.c includes this too, so the light it works out fits the quads the game makes.
- * One unit is about ten centimetres: x 0..52 (the fire's wall at 52), y up 0..28, z 0..40 (the window's wall at 0). */
+ * One unit is about ten centimetres; every room is x 0..52, y up 0..28, z 0..40, its window in the wall at z 0. The library's
+ * door (x 0) is the kitchen's (x 52). One room is loaded at a time; a room's textures share NSLOT places. */
 #pragma once
 #include "r3d.h"
 #include "fastmath.h"
 
-enum { T_FLOOR, T_PAPER, T_PANEL, T_BOOKS, T_RUG, T_PLASTER, T_STONE, T_WOOD, T_LEATHER, T_CLOTH, T_WINDOW, T_FIRE, T_PAINT, T_TOY, T_COVER, NTEX };
-enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOOL, NSKIN };   /* the ellipsoids' pictures */
+enum { T_FLOOR, T_PAPER, T_PANEL, T_BOOKS, T_RUG, T_PLASTER, T_STONE, T_WOOD, T_LEATHER, T_CLOTH, T_WINDOW, T_FIRE, T_PAINT, T_TOY, T_COVER,
+    T_CHECK, T_WTILE, T_CUP, T_IRON, T_GING, T_ENAMEL, T_BENCH, T_VIEWK, T_VIEWL, T_BUTTER, NTEX };
+enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOOL, S_ONION, S_COPPER, S_MUG, S_PLATE, S_IRONS, NSKIN };   /* the ellipsoids' pictures */
 
 #define RX 520
 #define RY 280
@@ -20,6 +22,7 @@ enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOO
 #define BF_HOLES 8u
 #define BF_GHOST 16u                     /* seen, not touched: the fire */
 #define BF_BIG 32u                       /* the texture at half its usual size of texel */
+#define BF_LEAF 64u                      /* part of the room's door that opens: drawn apart, turned about its hinge */
 typedef struct { int16_t a[3], b[3]; uint8_t side, top, flags; } box_t;
 #define B(x0, y0, z0, x1, y1, z1, side, top, fl) {{x0, y0, z0}, {x1, y1, z1}, side, top, fl}
 #define W2(x0, y0, z0, x1, y1, z1) B(x0, y0, z0, x1, y1, z1, T_WOOD, T_WOOD, 0)
@@ -30,7 +33,7 @@ typedef struct { int16_t a[3], b[3]; uint8_t side, top, flags; } box_t;
     W2(x + 6, 0, 362, x + 154, 10, 400), W2(x + 6, 10, 394, x + 154, 230, 400), W2(x + 6, 52, 362, x + 154, 56, 394), \
     W2(x + 6, 96, 362, x + 154, 100, 394), W2(x + 6, 140, 362, x + 154, 144, 394), W2(x + 6, 184, 362, x + 154, 188, 394)
 
-static const box_t BOXES[] = {
+static const box_t LIBRARY[] = {
     /* the fireplace */
     B(480, 0, 120, 520, 280, 160, T_STONE, T_STONE, 0), B(480, 0, 240, 520, 280, 280, T_STONE, T_STONE, 0),
     B(480, 90, 160, 520, 280, 240, T_STONE, T_STONE, 0), B(514, 0, 160, 520, 90, 240, T_STONE, T_STONE, 0),
@@ -72,7 +75,7 @@ static const box_t BOXES[] = {
     /* the rug */
     B(196, 0, 120, 424, 2, 300, T_RUG, T_RUG, BF_BIG),
     /* the door, shut for now */
-    B(0, 2, 170, 3, 190, 250, T_PANEL, T_PANEL, 0), W2(0, 0, 162, 6, 198, 170), W2(0, 0, 250, 6, 198, 258), W2(0, 190, 170, 6, 198, 250),
+    B(0, 2, 170, 3, 190, 250, T_PANEL, T_PANEL, BF_LEAF), W2(0, 0, 162, 6, 198, 170), W2(0, 0, 250, 6, 198, 258), W2(0, 190, 170, 6, 198, 250),
     /* pictures */
     W2(384, 116, 0, 460, 184, 5), B(390, 122, 5, 454, 178, 6, T_PAINT, T_WOOD, BF_FIT),
     W2(0, 116, 288, 5, 176, 356), B(5, 122, 294, 6, 170, 350, T_PAINT, T_WOOD, BF_FIT),
@@ -81,20 +84,106 @@ static const box_t BOXES[] = {
     W2(4, 80, 0, 138, 84, 4), W2(342, 80, 0, 516, 84, 4),
     W2(113, 266, 0, 127, 280, 400), W2(253, 266, 0, 267, 280, 400), W2(393, 266, 0, 407, 280, 400),
 };
-#define NBOX ((int)(sizeof BOXES / sizeof BOXES[0]))
-#define NSURF (NBOX * 6 + 10)            /* surfaces: a box's six faces, then the room's ten */
-#define MAXQ 470
-#define MAXLUX 16384
 
-#define GLOBE v3_(15.0f, 9.0f, 6.2f)
-#define GLOBE_R 1.05f
-#define SHADE v3_(8.2f, 10.5f, 6.8f)
-#define SHADE_R 1.25f
+/* --------------------------------------------------------------- the kitchen --- */
+#define PLAIN(x0, y0, z0, x1, y1, z1, t) B(x0, y0, z0, x1, y1, z1, t, t, 0)
+static const box_t KITCHEN[] = {
+    /* the refrigerator: its shell and shelves, then the door that opens and the lever on it */
+    PLAIN(0, 0, 150, 6, 180, 242, T_ENAMEL), PLAIN(6, 0, 150, 72, 180, 156, T_ENAMEL), PLAIN(6, 0, 236, 72, 180, 242, T_ENAMEL),
+    PLAIN(6, 174, 156, 72, 180, 236, T_ENAMEL), PLAIN(6, 0, 156, 72, 14, 236, T_ENAMEL),
+    PLAIN(6, 60, 156, 62, 63, 236, T_ENAMEL), PLAIN(6, 112, 156, 62, 115, 236, T_ENAMEL),
+    B(72, 10, 150, 80, 180, 242, T_ENAMEL, T_ENAMEL, BF_LEAF), B(80, 98, 194, 87, 104, 234, T_IRON, T_IRON, BF_LEAF),
+    B(80, 124, 156, 81, 127, 236, T_IRON, T_IRON, BF_LEAF), B(80, 144, 170, 82, 158, 222, T_CUP, T_CUP, BF_LEAF), B(80, 148, 176, 83, 154, 216, T_BENCH, T_BENCH, BF_LEAF),
+    /* the doorway back to the library */
+    W2(514, 0, 162, 520, 198, 170), W2(514, 0, 250, 520, 198, 258), W2(514, 190, 170, 520, 198, 250),
+    /* cupboards, the stone bench, and the sink let into it */
+    PLAIN(20, 0, 0, 180, 84, 62, T_CUP), PLAIN(180, 0, 0, 260, 60, 62, T_CUP), PLAIN(260, 0, 0, 340, 84, 62, T_CUP),
+    PLAIN(16, 84, 0, 182, 90, 66, T_BENCH), PLAIN(258, 84, 0, 344, 90, 66, T_BENCH),
+    PLAIN(182, 60, 58, 258, 90, 66, T_BENCH), PLAIN(182, 60, 0, 258, 90, 8, T_BENCH),
+    /* the window over it */
+    B(170, 120, 0, 270, 220, 2, T_WINDOW, T_WINDOW, BF_FIT | BF_BRIGHT),
+    W2(164, 114, 0, 170, 226, 6), W2(270, 114, 0, 276, 226, 6), W2(170, 220, 0, 270, 226, 6), W2(158, 110, 0, 282, 116, 16),
+    W2(217, 116, 0, 223, 220, 5), W2(170, 166, 0, 270, 171, 5),
+    PLAIN(146, 140, 5, 158, 234, 13, T_GING), PLAIN(158, 142, 4, 170, 234, 10, T_GING), PLAIN(270, 142, 4, 282, 234, 10, T_GING), PLAIN(282, 140, 5, 294, 234, 13, T_GING),
+    W2(138, 234, 6, 302, 238, 10),
+    /* the dresser */
+    PLAIN(400, 0, 0, 500, 90, 50, T_PANEL), W2(396, 90, 0, 504, 94, 54), W2(400, 94, 0, 406, 210, 26), W2(494, 94, 0, 500, 210, 26),
+    W2(406, 94, 0, 494, 210, 4), W2(406, 130, 4, 494, 133, 26), W2(406, 168, 4, 494, 171, 26), W2(396, 210, 0, 504, 216, 30),
+    /* the iron range, its firebox, rail and flue, and the shelf over it */
+    PLAIN(180, 8, 332, 300, 92, 400, T_IRON), PLAIN(174, 92, 326, 306, 97, 400, T_IRON), PLAIN(174, 97, 392, 306, 126, 400, T_IRON),
+    PLAIN(182, 0, 334, 190, 8, 342, T_IRON), PLAIN(290, 0, 334, 298, 8, 342, T_IRON), PLAIN(230, 97, 370, 254, 280, 392, T_IRON),
+    B(192, 32, 331, 240, 64, 332, T_FIRE, T_FIRE, BF_FIT | BF_BRIGHT | BF_HOLES | BF_GHOST),
+    PLAIN(200, 30, 328, 203, 66, 330, T_IRON), PLAIN(210, 30, 328, 213, 66, 330, T_IRON), PLAIN(219, 30, 328, 222, 66, 330, T_IRON), PLAIN(229, 30, 328, 232, 66, 330, T_IRON),
+    PLAIN(188, 26, 326, 244, 30, 332, T_IRON), PLAIN(252, 24, 330, 294, 74, 332, T_IRON), PLAIN(180, 84, 322, 300, 87, 325, T_IRON),
+    W2(150, 168, 376, 228, 173, 400), W2(256, 168, 376, 330, 173, 400),
+    /* the table, its cloth, the bread board */
+    W2(222, 74, 152, 358, 79, 248), W2(228, 0, 158, 238, 74, 168), W2(342, 0, 158, 352, 74, 168), W2(228, 0, 232, 238, 74, 242), W2(342, 0, 232, 352, 74, 242),
+    PLAIN(214, 79, 144, 366, 80, 256, T_GING), PLAIN(214, 62, 143, 366, 80, 144, T_GING), PLAIN(214, 62, 256, 366, 80, 257, T_GING),
+    PLAIN(213, 62, 143, 214, 80, 257, T_GING), PLAIN(366, 62, 143, 367, 80, 257, T_GING),
+    W2(306, 80, 176, 346, 83, 206),
+    /* two chairs */
+    W2(262, 40, 274, 312, 45, 324), W2(262, 45, 318, 312, 104, 324), W2(262, 0, 274, 268, 40, 280), W2(306, 0, 274, 312, 40, 280), W2(262, 0, 318, 268, 40, 324), W2(306, 0, 318, 312, 40, 324),
+    W2(262, 40, 78, 312, 45, 128), W2(262, 45, 78, 312, 104, 84), W2(262, 0, 78, 268, 40, 84), W2(306, 0, 78, 312, 40, 84), W2(262, 0, 122, 268, 40, 128), W2(306, 0, 122, 312, 40, 128),
+    /* a crate by the wall, a long shelf, a calendar */
+    PLAIN(60, 0, 338, 116, 40, 392, T_PANEL), W2(30, 150, 378, 140, 154, 400),
+    W2(0, 118, 290, 4, 182, 350), B(4, 124, 296, 5, 176, 344, T_PAINT, T_WOOD, BF_FIT),
+    /* the rail over the tiles, the beams */
+    W2(0, 80, 0, 3, 83, 150), W2(0, 80, 242, 3, 83, 400), W2(517, 80, 0, 520, 83, 162), W2(517, 80, 258, 520, 83, 400), W2(3, 80, 397, 174, 83, 400), W2(306, 80, 397, 517, 83, 400),
+    W2(113, 266, 0, 127, 280, 400), W2(253, 266, 0, 267, 280, 400), W2(393, 266, 0, 407, 280, 400),
+};
+
+/* ------------------------------------------------------------------- a room --- */
+typedef struct { float x, y, z, jit, power, soft, cool; int n; } emit_t;       /* a light, for the baker; cool: its share for the moon's side */
+typedef struct {
+    const box_t *box;
+    int n;
+    uint8_t floor, low, high, ceil;      /* the textures of the floor, the walls below and above WAIN, the ceiling */
+    float win[4];                        /* the window: x, x, y, y */
+    struct { float x, y, z, r; } ball[2];/* solid balls: the globe or the kettle; the lamp's shade */
+    float lamp[3];                       /* its light: down, up, through the glass */
+    float hinge[2];                      /* the door's: x, z. It opens towards +x */
+    float fire[4];                       /* the fire: where, and how strong (for things that move) */
+    emit_t em[3];
+} room_t;
+#define NROOM 2
+#define N_OF(a) ((int)(sizeof a / sizeof a[0]))
+static const room_t ROOMS[NROOM] = {
+    {LIBRARY, N_OF(LIBRARY), T_FLOOR, T_PANEL, T_PAPER, T_PLASTER, {18.0f, 30.0f, 9.0f, 24.0f},
+     {{15.0f, 9.0f, 6.2f, 1.05f}, {8.2f, 10.5f, 6.8f, 1.25f}}, {17.0f, 9.0f, 9.0f}, {0.3f, 17.0f}, {47.5f, 3.6f, 20.0f, 60.0f},
+     {{48.9f, 3.2f, 20.0f, 4.2f, 74.0f, 26.0f, 0.0f, 48}, {38.2f, 6.5f, 20.8f, 0.25f, 5.0f, 2.5f, 0.0f, 12}, {0, 0, 0, 0, 0, 1, 0, 0}}},
+    {KITCHEN, N_OF(KITCHEN), T_CHECK, T_WTILE, T_BUTTER, T_PLASTER, {17.0f, 27.0f, 12.0f, 22.0f},
+     {{20.4f, 11.0f, 36.0f, 1.35f}, {29.0f, 19.4f, 20.0f, 1.5f}}, {52.0f, 7.0f, 9.0f}, {7.2f, 15.0f}, {21.6f, 5.0f, 32.0f, 10.0f},
+     {{21.6f, 4.8f, 32.6f, 1.6f, 13.0f, 4.0f, 0.0f, 24}, {51.0f, 9.0f, 21.0f, 3.0f, 9.0f, 9.0f, 0.0f, 24}, {4.4f, 16.6f, 19.6f, 0.9f, 60.0f, 4.0f, 0.8f, 32}}},
+};
+static int room;                         /* the one loaded */
+static const box_t *BOXES = LIBRARY;
+static int NBOX;
+#define MAXBOX 120
+#define NSURF (MAXBOX * 6 + 10)          /* surfaces: a box's six faces, then the room's ten */
+#define MAXQ 500
+#define MAXLUX 16384
+#define NSLOT 16
+static uint8_t slots[NSLOT];             /* the texture in each place */
+static int nslot;
+static int slot_of(int t)
+{
+    for (int i = 0; i < nslot; i++)
+        if (slots[i] == t) return i;
+    if (nslot == NSLOT) return 0;
+    slots[nslot] = (uint8_t)t;
+    return nslot++;
+}
+
+#define BALL(i) v3_(ROOMS[room].ball[i].x, ROOMS[room].ball[i].y, ROOMS[room].ball[i].z)
+#define GLOBE BALL(0)
+#define GLOBE_R ROOMS[room].ball[0].r
+#define SHADE BALL(1)
+#define SHADE_R ROOMS[room].ball[1].r
 
 static face_t quads[MAXQ];
 static int nquads, nlux;
 static int16_t surf_quad[NSURF];         /* -1: hidden */
-static float bx[NBOX][6];
+static float bx[MAXBOX][6];
 #define NLOOSE 4
 static float lbox[NLOOSE][6];            /* the loose things' boxes (web.h), solid too: surf -2 - i */
 static int nlbox, ray_skip = -1;         /* how many; one not to meet; -2: none of them */
@@ -114,8 +203,8 @@ static void add_quad(int surf, int an, int neg, const float *lo, const float *hi
     q->o[an] = neg ? lo[an] : hi[an];
     q->a = a; q->b = b;
     q->au = (uint8_t)au; q->av = (uint8_t)av; q->an = (uint8_t)an; q->neg = (uint8_t)neg;
-    q->tex = (uint8_t)tex;
-    q->flags = (uint8_t)((fl & BF_BRIGHT ? QF_BRIGHT : 0u) | (fl & BF_HOLES ? QF_HOLES : 0u) | (tex == T_WINDOW ? QF_COOL : 0u));
+    q->tex = (uint8_t)slot_of(tex);
+    q->flags = (uint8_t)((fl & BF_BRIGHT ? QF_BRIGHT : 0u) | (fl & BF_HOLES ? QF_HOLES : 0u) | (tex == T_WINDOW ? QF_COOL : 0u) | (fl & BF_LEAF ? QF_OFF : 0u));
     q->u0 = lo[au] * dens; q->su = a * dens;
     q->v0 = -lo[av] * dens; q->sv = -b * dens;
     if (fl & BF_FIT) {
@@ -137,10 +226,14 @@ static void add_quad(int surf, int an, int neg, const float *lo, const float *hi
     nlux += q->lw * q->lh;
 }
 
-static void room_make(void)
+static void room_make(int r)
 {
     static const float ROOM[3] = {RX * 0.1f, RY * 0.1f, RZ * 0.1f};
     int i, j, k, f;
+    room = r;
+    BOXES = ROOMS[r].box;
+    NBOX = ROOMS[r].n;
+    nslot = 0;
     nquads = 0;
     nlux = 4;                            /* (the bright quads' four) */
     for (i = 0; i < NSURF; i++)
@@ -153,9 +246,9 @@ static void room_make(void)
     /* the room itself: floor, ceiling, then each wall's panelling and its paper above */
     {
         float lo[3] = {0, 0, 0}, hi[3] = {ROOM[0], 0, ROOM[2]};
-        add_quad(NBOX * 6, 1, 0, lo, hi, T_FLOOR, 0, 1.3f);
+        add_quad(NBOX * 6, 1, 0, lo, hi, ROOMS[r].floor, 0, 1.3f);
         lo[1] = hi[1] = ROOM[1];
-        add_quad(NBOX * 6 + 1, 1, 1, lo, hi, T_PLASTER, 0, 0.6f);
+        add_quad(NBOX * 6 + 1, 1, 1, lo, hi, ROOMS[r].ceil, 0, 0.6f);
         for (i = 0; i < 4; i++)
             for (k = 0; k < 2; k++) {
                 int an = i < 2 ? 0 : 2;
@@ -163,7 +256,7 @@ static void room_make(void)
                 l2[1] = k ? WAIN * 0.1f : 0.0f;
                 h2[1] = k ? ROOM[1] : WAIN * 0.1f;
                 l2[an] = h2[an] = i & 1 ? ROOM[an] : 0.0f;
-                add_quad(NBOX * 6 + 2 + i * 2 + k, an, i & 1, l2, h2, k ? T_PAPER : T_PANEL, 0, 0.7f);
+                add_quad(NBOX * 6 + 2 + i * 2 + k, an, i & 1, l2, h2, k ? ROOMS[r].high : ROOMS[r].low, 0, 0.7f);
             }
     }
     for (i = 0; i < NBOX; i++)
@@ -173,16 +266,38 @@ static void room_make(void)
             uint32_t fl = BOXES[i].flags;
             hid = pos ? at >= ROOM[an] - 0.01f : at <= 0.01f;
             for (j = 0; j < NBOX && !hid; j++)           /* covered by another box */
-                hid = j != i && !(BOXES[j].flags & BF_GHOST) && bx[j][an] <= at + (pos ? 0.001f : -0.001f) && bx[j][an + 3] >= at + (pos ? 0.001f : -0.001f)
+                hid = j != i && !(BOXES[j].flags & (BF_GHOST | BF_LEAF)) && bx[j][an] <= at + (pos ? 0.001f : -0.001f) && bx[j][an + 3] >= at + (pos ? 0.001f : -0.001f)
                       && bx[j][au] <= bx[i][au] + 0.001f && bx[j][au + 3] >= bx[i][au + 3] - 0.001f && bx[j][av] <= bx[i][av] + 0.001f && bx[j][av + 3] >= bx[i][av + 3] - 0.001f;
             if ((fl & BF_FIT) && bx[i][an + 3] - bx[i][an] > 0.25f)
                 hid = 1;                                 /* a picture has its face alone */
-            if ((fl & BF_FIT) && (an == 0 ? pos == (at > 26.0f) : !pos))
+            if ((fl & BF_FIT) && (an == 0 ? pos == (at > 26.0f) : an == 2 ? pos == (at > 20.0f) : 1))
                 hid = 1;
             if (hid)
                 continue;
             add_quad(i * 6 + f, an, !pos, bx[i], bx[i] + 3, an == 1 ? BOXES[i].top : BOXES[i].side,
                      an == 1 && (fl & BF_FITV) ? 0u : fl, bx[i][au + 3] - bx[i][au] > 3.0f || bx[i][av + 3] - bx[i][av] > 3.0f ? 0.66f : 0.55f);
+        }
+}
+
+/* the opening door: 0 shut, 1 swinging (nothing to touch), 2 open, flat against its hinge's side */
+static void leaf_put(int st)
+{
+    int first = 1;
+    for (int i = 0; i < NBOX; i++)
+        if (BOXES[i].flags & BF_LEAF) {
+            const box_t *b = &BOXES[i];
+            float hx = ROOMS[room].hinge[0], hz = ROOMS[room].hinge[1];
+            for (int k = 0; k < 3; k++) {
+                bx[i][k] = b->a[k] * 0.1f;
+                bx[i][k + 3] = b->b[k] * 0.1f;
+            }
+            if (st == 2 && first) {
+                float w = bx[i][5] - bx[i][2], t = bx[i][3] - bx[i][0];
+                bx[i][0] = hx; bx[i][3] = hx + w;
+                bx[i][2] = hz - t; bx[i][5] = hz;
+            } else if (st)
+                for (int k = 0; k < 6; k++) bx[i][k] = -50.0f + (float)(k / 3);
+            first = 0;
         }
 }
 

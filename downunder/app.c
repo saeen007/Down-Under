@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * DOWN UNDER for the M-VAVE FM-1: a huntsman spider in a big old house. The first room, the library at night.
+ * DOWN UNDER for the M-VAVE FM-1: a huntsman spider in a big old house: the library, and the kitchen behind its door.
  * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in scope.
- * r3d.c draws; room.h is the room and what a ray meets; assets.h (tools/make_assets.c) its pictures and light. */
+ * r3d.c draws; room.h is the rooms and what a ray meets; assets.h (tools/make_assets.c) its pictures and light. */
 #include "fastmath.h"
 #include "r3d.h"
 #include "room.h"
@@ -10,7 +10,7 @@
 /* (whole words, on whole-word addresses: the FM-1 stops at a 32-bit read or write off one) */
 #define WORDS __attribute__((aligned(4)))
 static uint16_t zbuf[SCR * SCR / 2] WORDS PLAT_POOL;
-static uint8_t textures[NTEX * TEX_BYTES] WORDS PLAT_POOL;
+static uint8_t textures[NSLOT * TEX_BYTES] WORDS PLAT_POOL;
 static uint16_t lightmap[((ASSET_LUX + 1) & ~1) + 48] WORDS PLAT_POOL;
 static uint16_t lut[16 * 8 * 64];
 static uint8_t heat[64 * 64];
@@ -23,10 +23,10 @@ static float len(v3 a) { return fm_sqrtf(vdot(a, a)); }
 static v3 lerp(v3 a, v3 b, float k) { return vmad(a, vsub(b, a), k); }
 
 /* =============================================================== settings === */
-#define SET_MAGIC 0x444E5531u            /* "DNU1" */
+#define SET_MAGIC 0x444E5532u            /* "DNU2" */
 typedef struct {
-    uint32_t magic, best;                /* the library's best time, in tenths of a second */
-    uint8_t fast, numbers, rsv[2];
+    uint32_t magic, best;                /* the best time from the library to the end, in tenths of a second */
+    uint8_t fast, numbers, learned, rsv; /* learned: it has done the web's lessons */
 } settings_t;
 static settings_t set;
 static uint8_t set_dirty;
@@ -40,9 +40,9 @@ typedef struct { uint32_t ph, inc; int32_t slide; float amp, decay, lp; uint8_t 
 static voice_t vo_[NV];
 static struct { uint32_t inc; int32_t slide; float amp, decay; uint8_t kind; } evq[NEV];
 static volatile uint32_t ev_w, ev_r;
-static volatile float amb_fire, amb_moth, amb_cricket;   /* 0..1, set by the main loop */
+static volatile float amb_fire, amb_moth, amb_cricket, amb_hum;   /* 0..1, set by the main loop */
 static uint32_t nz = 0x1234567u, amb_t;
-static float gain_now, fire_lp, pop, moth_ph, cr_ph, wind_lp;
+static float gain_now, fire_lp, pop, moth_ph, cr_ph, wind_lp, hum_ph;
 
 /* hz, how loud 0..1, how long (ms to about a third), hz a second it slides */
 static void snd(int kind, float hz, float amp, float ms, float slide)
@@ -60,7 +60,7 @@ static void snd(int kind, float hz, float amp, float ms, float slide)
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    float gain = (float)master_q12 / 4096.0f * 8300000.0f * 0.5f, fire = amb_fire, moth = amb_moth, cr = amb_cricket;
+    float gain = (float)master_q12 / 4096.0f * 8300000.0f * 0.5f, fire = amb_fire, moth = amb_moth, cr = amb_cricket, hum = amb_hum;
     uint32_t i, k, pkt;
     while (plat_midi_in(&pkt, 0))
         ;
@@ -108,6 +108,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         moth_ph += 47.0f / 44100.0f;
         if (moth_ph >= 1.0f) moth_ph -= 1.0f;
         s += moth * (moth_ph < 0.3f ? fire_lp * 0.9f : 0.0f);
+        if (hum > 0.0005f) {                             /* the refrigerator, humming to itself */
+            hum_ph += 100.0f / 44100.0f;
+            if (hum_ph >= 1.0f) hum_ph -= 1.0f;
+            s += hum * ((hum_ph < 0.5f ? hum_ph : 1.0f - hum_ph) * 4.0f - 1.0f + (hum_ph < 0.25f ? 0.35f : -0.1f));
+        }
         /* crickets: three quick chirps, a rest */
         amb_t++;
         if (amb_t >= 44100u) amb_t = 0;
@@ -126,7 +131,7 @@ void app_panic(void)
 {
     ev_r = ev_w;
     for (int k = 0; k < NV; k++) vo_[k].amp = 0.0f;
-    amb_fire = amb_moth = amb_cricket = 0.0f;
+    amb_fire = amb_moth = amb_cricket = amb_hum = 0.0f;
 }
 
 /* ============================================================== the spider === */
@@ -267,6 +272,7 @@ static void moth_new(int spot) { mo.st = FLY; mo.spot = spot; mo.t = 0.0f; mo.sc
 
 static void moth_step(float dt)
 {
+    if (room != 0) return;
     v3 g = v3_(SPOT[mo.spot].x, SPOT[mo.spot].y, SPOT[mo.spot].z), d;
     float dist = len(vsub(mo.p, spid.p));
     mo.t += dt;
@@ -309,13 +315,18 @@ static void moth_step(float dt)
 
 /* ================================================================ the game === */
 enum { ST_TITLE, ST_PLAY, ST_PAUSE };
-enum { J_GRAB, J_REEL, J_HANG, J_CUT, J_KEY, J_FREE };   /* the web's four lessons, the library's puzzle, then as you like */
+enum { J_GRAB, J_REEL, J_HANG, J_CUT, J_KEY, J_DOOR, J_FRIDGE, J_DINNER, J_FREE };   /* the web's four lessons, the library's puzzle, the kitchen's, then as you like */
 enum { DID_GRAB = 1, DID_TIE = 2, DID_CUT = 4 };
+static float leaf_a;                     /* the room's opening door: 0 shut .. 1 open */
+static int leaf_st;                      /* 0 shut, 1 opening, 2 open */
+#define DINNER v3_(4.3f, 6.75f, 19.6f)   /* what is in the refrigerator */
 #define LOST_RING v3_(43.0f, 23.65f, 38.0f)
 static struct {
     int st, job, ring;                   /* ring: the hidden one, found */
     uint32_t did;                        /* DID_*, since the job began */
     float hung;                          /* how long something has hung */
+    float sag, load, fade;               /* the lever's give, and what hangs on it; the picture's fade, 0 none .. 1 black */
+    int go, start, from, eaten;          /* the room to go to (-1 none); where a game starts, and where this one did */
     uint32_t btn, keys, hit_b, hit_k, last, msg_until, sync_t;
     float time, tilt, dist;              /* the job's clock; the camera's */
     v3 cp, cn, cf;                       /* the camera's glide */
@@ -359,14 +370,18 @@ void app_say(const char *a, const char *b)
     if (ann_on()) ann_say(g.spoken, 0, ANN_NOW);
 }
 
+static const char *const JOBS[9][3] = {
+    {"GRAB THE WOOL", "LOOK AT IT, PRESS WEB", "GRAB THE WOOL"}, {"REEL IT IN", "TURN K2", "REEL IT IN: K2"},
+    {"HANG IT UP", "AIM HIGH WITH K1, PRESS WEB", "HANG IT UP"}, {"CUT IT DOWN", "THE KEY AFTER WEB", "CUT IT DOWN"},
+    {"UNLOCK THE DOOR", "THE KEY IS ON THE DESK", "UNLOCK THE DOOR"}, {"CLICK! IT OPENS", "GO THROUGH", "GO THROUGH THE DOOR"},
+    {"OPEN THE FRIDGE", "ITS HANDLE NEEDS WEIGHT", "OPEN THE FRIDGE"}, {"IT IS OPEN!", "SOMETHING BUZZES INSIDE", "SOMETHING TO EAT"},
+    {"DINNER!", "MORE OF THE HOUSE SOON", "THE HOUSE IS YOURS"}};
 static void job(int j)
 {
-    static const char *const T[6][2] = {{"GRAB THE WOOL", "LOOK AT IT, PRESS WEB"}, {"REEL IT IN", "TURN K2"}, {"HANG IT UP", "AIM HIGH WITH K1, PRESS WEB"},
-                                        {"CUT IT DOWN", "THE KEY AFTER WEB"}, {"UNLOCK THE DOOR", "THE KEY IS ON THE DESK"}, {"THE DOOR IS OPEN!", "MORE OF THE HOUSE SOON"}};
     g.job = j;
     g.did = 0;
     g.hung = 0.0f;
-    app_say(T[j][0], T[j][1]);
+    app_say(JOBS[j][0], JOBS[j][1]);
 }
 
 static void chime(void)
@@ -378,12 +393,12 @@ static void chime(void)
 
 #include "web.h"
 
-static void place(void)                  /* the spider at its start, on the rug, looking at the desk */
+static void stand(v3 p, v3 f)            /* the spider at a place on a floor, looking along f */
 {
     int i;
-    spid.p = v3_(27.0f, 0.2f, 24.0f);
+    spid.p = p;
     spid.n = v3_(0, 1, 0);
-    spid.f = unit(v3_(-0.75f, 0, -0.66f));
+    spid.f = unit(f);
     spid.vp = spid.p; spid.vn = spid.n; spid.vf = spid.f;
     spid.mode = M_WALK;
     spid.speed = 0.0f;
@@ -397,25 +412,93 @@ static void place(void)                  /* the spider at its start, on the rug,
     g.lift = 0.0f;
     g.eye_l = 4.0f;
 }
+static void place(void)                  /* where a game begins in this room */
+{
+    if (room == 0) stand(v3_(27.0f, 0.2f, 24.0f), v3_(-0.75f, 0, -0.66f));
+    else stand(v3_(48.5f, 0.0f, 21.0f), v3_(-1, 0, 0));
+}
+
+/* what a room remembers while the spider is in the other */
+static struct { loose_t lo[NLOOSE]; thread_t tied[NTHREAD]; int ntied, leaf; uint8_t kept; } kept[NROOM];
+
+static void light_load(void)
+{
+    const uint16_t *l = room == 0 ? LIGHT0 : leaf_st ? LIGHT2 : LIGHT1;
+    for (int t = 0; t < (int)ROOM_LUX[room]; t++) lightmap[t] = l[t];
+}
+
+static void room_load(int r)
+{
+    static const uint8_t EXTRA[NROOM][3] = {{T_TOY, T_COVER, T_VIEWK}, {T_IRON, T_VIEWL, T_VIEWL}};
+    int i, t, x, y;
+    room_make(r);
+    for (i = 0; i < 3; i++) (void)slot_of(EXTRA[r][i]);
+    for (t = 0; t < nslot; t++) {
+        uint8_t *d = textures + (uint32_t)t * TEX_BYTES;
+        const uint8_t *from = TEXTURES[slots[t]];
+        for (x = 0; x < 4096; x++) d[x] = from[x];
+        for (y = 0; y < 32; y++) for (x = 0; x < 32; x++) d[4096 + y * 32 + x] = d[y * 128 + x * 2];
+        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) d[5120 + y * 16 + x] = d[y * 256 + x * 4];
+    }
+    loose_place();
+    leaf_st = 0;
+    if (kept[r].kept) {
+        for (i = 0; i < NLOOSE; i++) {
+            lo[i] = kept[r].lo[i];
+            if (lo[i].shut) put_by(i); else loose_box(i);
+        }
+        for (i = 0; i < kept[r].ntied; i++) tied[i] = kept[r].tied[i];
+        ntied = kept[r].ntied;
+        leaf_st = kept[r].leaf ? 2 : 0;
+    }
+    leaf_a = leaf_st ? 1.0f : 0.0f;
+    leaf_put(leaf_st);
+    light_load();
+    g.load = g.sag = 0.0f;
+}
+static void room_keep(void)
+{
+    int i;
+    for (i = 0; i < NLOOSE; i++) kept[room].lo[i] = lo[i];
+    for (i = 0; i < ntied; i++) kept[room].tied[i] = tied[i];
+    kept[room].ntied = ntied;
+    kept[room].leaf = leaf_st;
+    kept[room].kept = 1;
+}
+static void forget(void) { for (int r = 0; r < NROOM; r++) kept[r].kept = 0; }
+
+static void leaf_open(void)              /* the room's door starts to swing */
+{
+    leaf_st = 1;
+    leaf_put(1);
+    if (room == 1) light_load();         /* light falls out of it */
+    snd(SND_TRI, 92.0f, 0.3f, 420.0f, 60.0f);
+    snd(SND_NOISE, 420.0f, 0.25f, 380.0f, 500.0f);
+}
 
 static void title(void)
 {
     g.st = ST_TITLE;
     g.msg_until = 0;
-    loose_place();
+    g.go = -1;
+    g.fade = 0.0f;
+    forget();
+    room_load(g.start == 2);
     place();
     moth_new(0);
     if (ann_on()) ann_say("DOWN UNDER. PRESS PLAY", 0, ANN_NOW);
 }
 
-static void play(void)
+static void play(void)                   /* g.start: 0 the web's lessons, 1 the library, 2 the kitchen */
 {
     g.st = ST_PLAY;
-    g.ring = 0;
-    loose_place();
+    g.ring = g.eaten = 0;
+    g.from = g.start;
     g.time = 0.0f;
+    forget();
+    room_load(g.start == 2);
     place();
-    job(J_GRAB);
+    job(g.start == 0 ? J_GRAB : g.start == 1 ? J_KEY : J_FRIDGE);
     snd(SND_TRI, 196.0f, 0.2f, 180.0f, 0.0f);
 }
 
@@ -471,7 +554,7 @@ static void web(void)                    /* tie what it holds; else catch a thin
     if (held.on) {
         if (!g.aim_ok) return;
         if (lo[held.obj].mass > 5.0f) app_say("TOO HEAVY", "TRY SOMETHING LIGHTER");
-        else tie(g.aim);
+        else tie(room == 1 && !leaf_st && len(vsub(g.aim, HANDLE)) < 2.4f ? HANDLE : g.aim);
     } else if (aim_obj >= 0) grab(aim_obj);
     else if (g.aim_ok) zip_to(g.aim);
 }
@@ -514,7 +597,11 @@ static void input(void)
         title();
     }
     d = plat_enc(EN_SELECT);
-    if (d) g.turn = fm_clampf(g.turn + (float)d * 0.21f, -3.2f, 3.2f);       /* 30 clicks a full turn */
+    if (d && g.st == ST_TITLE) {
+        int was = g.start == 2;
+        g.start = (g.start + (d > 0 ? 1 : 2)) % 3;
+        if ((g.start == 2) != was) { room_load(g.start == 2); place(); }
+    } else if (d) g.turn = fm_clampf(g.turn + (float)d * 0.21f, -3.2f, 3.2f);       /* 30 clicks a full turn */
     d = plat_enc(EN_K1);
     if (d) g.tilt = fm_clampf(g.tilt + (float)d * 0.06f, -0.35f, 1.15f);
     d = plat_enc(EN_K2);
@@ -594,47 +681,111 @@ static void spider_step(float dt)
 
 static void done(int next) { chime(); job(next); }
 
+static void finish(void)                 /* the end of the house, so far */
+{
+    uint32_t t = (uint32_t)(g.time * 10.0f);
+    char b[28] = "TIME ", *e = num(b + 5, t / 10u);
+    *e++ = '.';
+    num(e, t % 10u);
+    if (g.from < 2 && (!set.best || t < set.best)) { set.best = t; set_dirty = 1; put(b, sizeof b, " BEST!"); }
+    done(J_FREE);
+    app_say("DINNER!", g.from < 2 ? b : "THE KITCHEN IS YOURS");
+}
+
 static void jobs(float dt)               /* has it done what the job asks */
 {
     int i, up = 0;
-    loose_t *k = &lo[L_KEY];
-    for (i = 0; i < ntied; i++) up |= tied[i].taut && !lo[tied[i].obj].ground;
-    g.hung = up ? g.hung + dt : 0.0f;
-    switch (g.job) {
-    case J_GRAB: if (g.did & DID_GRAB) done(J_REEL); break;
-    case J_REEL: if (held.on && len(vsub(lo[held.obj].p, spid.p)) < 3.4f && lo[held.obj].mass < 5.0f) done(J_HANG);
-        else if (g.did & DID_TIE) done(J_HANG);
-        break;
-    case J_HANG: if (g.hung > 0.9f) done(J_CUT); break;
-    case J_CUT: if (g.did & DID_CUT) done(J_KEY); break;
-    case J_KEY: {
-        v3 d = vsub(k->p, KEYHOLE);
-        if (vdot(d, d) < 2.6f) {
-            uint32_t t = (uint32_t)(g.time * 10.0f);
-            char b[28] = "TIME ", *e = num(b + 5, t / 10u);
-            *e++ = '.';
-            num(e, t % 10u);
-            if (!set.best || t < set.best) { set.best = t; set_dirty = 1; put(b, sizeof b, " BEST!"); }
-            done(J_FREE);
-            app_say("CLICK! IT IS OPEN", b);
-            snd(SND_NOISE, 900.0f, 0.5f, 60.0f, 0.0f);
-            snd(SND_TRI, 130.0f, 0.35f, 240.0f, 0.0f);
+    if (room == 0) {
+        for (i = 0; i < ntied; i++) up |= tied[i].taut && !lo[tied[i].obj].ground;
+        g.hung = up ? g.hung + dt : 0.0f;
+        switch (g.job) {
+        case J_GRAB: if (g.did & DID_GRAB) done(J_REEL); break;
+        case J_REEL: if (held.on && len(vsub(lo[held.obj].p, spid.p)) < 3.4f && lo[held.obj].mass < 5.0f) done(J_HANG);
+            else if (g.did & DID_TIE) done(J_HANG);
+            break;
+        case J_HANG: if (g.hung > 0.9f) done(J_CUT); break;
+        case J_CUT: if (g.did & DID_CUT) { done(J_KEY); g.time = 0.0f; set.learned = 1; set_dirty = 1; } break;
+        default: break;
         }
-        break; }
-    default: break;
+        if (!leaf_st && !lo[L_KEY].shut) {
+            v3 d = vsub(lo[L_KEY].p, KEYHOLE);
+            if (vdot(d, d) < 2.6f) {
+                put_by(L_KEY);
+                snd(SND_NOISE, 900.0f, 0.5f, 60.0f, 0.0f);
+                leaf_open();
+                done(J_DOOR);
+            }
+        }
+        if (!g.ring && len(vsub(LOST_RING, spid.p)) < 1.5f) {
+            g.ring = 1;
+            chime();
+            app_say("THE LOST RING!", "NOBODY TOLD YOU ABOUT THAT");
+        }
+    } else {
+        float w = leaf_st ? 0.0f : load_on_handle();
+        if (w > g.load + 0.1f) {
+            snd(SND_TRI, 210.0f, 0.22f, 160.0f, -260.0f);
+            if (w < 4.0f) app_say("CREAK...", w < 2.5f ? "IT DIPPED A LITTLE" : "NEARLY. A BIT MORE WEIGHT");
+        }
+        g.load = w;
+        g.hung = w >= 4.0f ? g.hung + dt : 0.0f;
+        if (g.hung > 0.5f && !leaf_st) {                 /* down it goes, and so does all that hung on it */
+            int n = 0;
+            for (i = 0; i < ntied; i++)
+                if (len(vsub(tied[i].at, HANDLE)) < 0.5f) lo[tied[i].obj].still = 0.0f;
+                else tied[n++] = tied[i];
+            ntied = n;
+            leaf_open();
+            done(J_DINNER);
+        }
+        if (leaf_st == 2 && !g.eaten && len(vsub(DINNER, spid.p)) < 1.7f) {
+            g.eaten = 1;
+            finish();
+        }
     }
-    if (!g.ring && len(vsub(LOST_RING, spid.p)) < 1.5f) {
-        g.ring = 1;
-        chime();
-        app_say("THE LOST RING!", "NOBODY TOLD YOU ABOUT THAT");
+    g.sag += ((leaf_st ? 0.5f : g.load * 0.09f) - g.sag) * fm_minf(1.0f, dt * 7.0f);
+    /* through the doorway */
+    if (g.go < 0 && spid.p.z > 17.2f && spid.p.z < 24.8f && spid.p.y < 18.5f) {
+        if (room == 0 && leaf_st == 2 && spid.p.x < 1.5f) g.go = 1;
+        if (room == 1 && spid.p.x > 50.6f) g.go = 0;
     }
+}
+
+#ifdef PLAT_HOST
+static int host_trips;
+#endif
+static void doors(float dt)              /* the swing of the one, and the going from room to room */
+{
+    if (leaf_st == 1) {
+        leaf_a = fm_minf(1.0f, leaf_a + dt * (0.35f + 1.3f * leaf_a * (1.0f - leaf_a)));
+        if (leaf_a >= 1.0f) { leaf_st = 2; leaf_put(2); snd(SND_NOISE, 300.0f, 0.4f, 70.0f, 0.0f); }
+    }
+    if (g.go >= 0) {
+        g.fade += dt * 5.0f;
+        if (g.fade >= 1.0f) {
+            int to = g.go;
+            g.go = -1;
+            g.fade = 1.0f;
+#ifdef PLAT_HOST
+            host_trips++;
+#endif
+            room_keep();
+            room_load(to);
+            if (to == 0) stand(v3_(2.8f, 0.0f, 21.0f), v3_(1, 0, 0));
+            else {
+                place();
+                if (g.job < J_FRIDGE) job(J_FRIDGE);
+            }
+        }
+    } else if (g.fade > 0.0f) g.fade = fm_maxf(0.0f, g.fade - dt * 4.0f);
 }
 
 /* ============================================================ light on it === */
 static void light_on(v3 p, int surf, light_t *l, float k)
 {
-    v3 dl = vsub(SHADE, p), df = vsub(v3_(47.5f, 3.6f, 20.0f), p), dw = vsub(v3_(24.0f, 16.5f, 0.5f), p);
-    float wl = 20.0f / (vdot(dl, dl) + 2.0f), wf = 60.0f / (vdot(df, df) + 2.0f), w = 0, c = 0;
+    v3 dl = vsub(SHADE, p), df = vsub(v3_(ROOMS[room].fire[0], ROOMS[room].fire[1], ROOMS[room].fire[2]), p);
+    v3 dw = vsub(room == 1 && leaf_st ? v3_(6.0f, 12.0f, 19.6f) : v3_((ROOMS[room].win[0] + ROOMS[room].win[1]) * 0.5f, 16.5f, 0.5f), p);
+    float wl = ROOMS[room].lamp[0] * 1.2f / (vdot(dl, dl) + 2.0f), wf = ROOMS[room].fire[3] / (vdot(df, df) + 2.0f), w = 0, c = 0;
     l->wd = unit(vadd(vmul(unit(dl), wl), vmul(unit(df), wf)));
     l->cd = unit(dw);
     if (surf >= 0 && surf < NSURF && surf_quad[surf] >= 0) {                 /* as bright as what it stands on */
@@ -652,7 +803,7 @@ static void light_on(v3 p, int surf, light_t *l, float k)
         c = (float)(x & 255u);
     } else {
         w = fm_minf(240.0f, 240.0f * fm_sqrtf(wl + wf));
-        c = 60.0f;
+        c = 60.0f + (room == 1 && leaf_st ? 164.0f * fm_minf(1.0f, 60.0f / (vdot(dw, dw) + 1.0f)) : 0.0f);
     }
     l->w += (fm_clampf(w * 1.12f + 26.0f, 0.0f, 240.0f) - l->w) * k;
     l->c += (fm_clampf(c * 1.1f + 22.0f, 0.0f, 224.0f) - l->c) * k;
@@ -769,7 +920,7 @@ static void draw_ring(void)
 {
     light_t l;
     int i;
-    if (g.ring)
+    if (g.ring || room != 0)
         return;
     l.w = 215.0f; l.c = 120.0f; l.bright = 0;
     l.wd = unit(v3_(0.2f, 0.8f, -0.5f)); l.cd = l.wd;
@@ -781,7 +932,7 @@ static void draw_ring(void)
     r3_glow(vadd(LOST_RING, v3_(0, 0.7f, 0)), 1.6f + 0.4f * fm_sinf(g.t * 3.0f), ADD(80, 64, 24));
 }
 
-static void draw_things(void)            /* the room's round things and its little lights */
+static void draw_library(void)           /* the room's round things and its little lights */
 {
     light_t l;
     float sw_ = fm_sinf(g.t * 3.1416f) * 0.55f;
@@ -801,7 +952,7 @@ static void draw_things(void)            /* the room's round things and its litt
     r3_line(v3_(25, 17, 36.1f), v3_(24.6f, 18.5f, 36.1f), ADD(90, 90, 90));
     r3_ellipsoid(v3_(25 + sw_, 5.6f, 37.05f), v3_(0.75f, 0, 0), v3_(0, 0, 0.1f), v3_(0, 0.75f, 0), skin(S_GOLD), 0, &l);
     r3_line(v3_(25, 13.5f, 37.0f), v3_(25 + sw_, 6.0f, 37.0f), ADD(80, 60, 20));
-    r3_ellipsoid(v3_(0.75f, 9.4f, 24.1f), v3_(0.42f, 0, 0), v3_(0, 0.42f, 0), v3_(0, 0, 0.42f), skin(S_GOLD), 0, &l);
+    r3_ellipsoid(swing(v3_(0.75f, 9.4f, 24.1f), 0), v3_(0.42f, 0, 0), v3_(0, 0.42f, 0), v3_(0, 0, 0.42f), skin(S_GOLD), 0, &l);
     l.bright = 1;
     r3_ellipsoid(SHADE, v3_(SHADE_R, 0, 0), v3_(0, SHADE_R * 0.86f, 0), v3_(0, 0, SHADE_R), skin(S_SHADE), 1, &l);
     {
@@ -820,18 +971,95 @@ static void draw_things(void)            /* the room's round things and its litt
         }
 }
 
+static void draw_kitchen(void)
+{
+    static const struct { float x, y, r; } PLATE[7] = {{41.7f, 14.45f, 1.05f}, {45.6f, 14.45f, 1.05f}, {47.9f, 14.45f, 1.05f}, {41.9f, 18.35f, 1.15f}, {44.4f, 18.35f, 1.15f}, {46.9f, 18.35f, 1.15f}, {48.6f, 10.4f, 0.95f}};
+    static const struct { float x, y, z, r, h; uint8_t s; } JAR[8] = {{16.4f, 18.3f, 38.8f, 0.75f, 1.0f, S_MUG}, {18.6f, 18.1f, 38.9f, 0.65f, 0.8f, S_ONION}, {20.8f, 18.2f, 38.8f, 0.7f, 0.9f, S_COPPER},
+        {27.4f, 18.4f, 38.8f, 0.75f, 1.1f, S_WOOL}, {30.2f, 18.1f, 38.9f, 0.7f, 0.8f, S_MUG}, {4.8f, 16.4f, 38.8f, 0.8f, 1.0f, S_COPPER}, {7.4f, 16.2f, 38.9f, 0.65f, 0.8f, S_ONION}, {10.6f, 16.5f, 38.8f, 0.8f, 1.1f, S_MUG}};
+    light_t l;
+    v3 k = GLOBE, lamp = SHADE, t = v3_(22.0f, 9.0f, 0.62f);
+    int i;
+    float dr = g.t * 0.4f;
+    l.bright = 0;
+    l.w = 150.0f; l.c = 70.0f; l.wd = unit(v3_(0.5f, 0.2f, -0.8f)); l.cd = unit(v3_(0.1f, 0.6f, -0.8f));
+    /* the kettle: its body, lid, spout and bail, and a breath of steam */
+    r3_ellipsoid(k, v3_(1.35f, 0, 0), v3_(0, 1.25f, 0), v3_(0, 0, 1.35f), skin(S_IRONS), 0, &l);
+    r3_ellipsoid(vadd(k, v3_(0, 1.2f, 0)), v3_(0.3f, 0, 0), v3_(0, 0.22f, 0), v3_(0, 0, 0.3f), skin(S_GOLD), 0, &l);
+    r3_ellipsoid(vadd(k, v3_(1.5f, 0.35f, 0)), v3_(0, 0, 0.17f), v3_(-0.12f, 0.12f, 0), v3_(0.42f, 0.42f, 0), skin(S_IRONS), 0, &l);
+    for (i = 0; i < 7; i++) {
+        float a = (float)i * 0.5236f, c = fm_cosf(a), s = fm_sinf(a);
+        r3_ellipsoid(vadd(k, v3_(1.05f * c, 0.7f + 1.35f * s, 0)), v3_(0.07f * c, 0.07f * s, 0), v3_(0, 0, 0.09f), v3_(-0.36f * s, 0.36f * c, 0), skin(S_IRONS), 0, &l);
+    }
+    /* plates on the dresser, facing the room; jars on the shelves */
+    l.w = 120.0f; l.c = 60.0f; l.wd = unit(v3_(-0.6f, 0.2f, 0.7f)); l.cd = l.wd;
+    for (i = 0; i < 7; i++) r3_ellipsoid(v3_(PLATE[i].x, PLATE[i].y, 0.85f), v3_(PLATE[i].r, 0, 0), v3_(0, 0.03f, 0.13f), v3_(0, PLATE[i].r, -0.12f), skin(S_PLATE), 0, &l);
+    l.wd = unit(v3_(0.3f, 0.2f, -0.9f)); l.cd = l.wd;
+    for (i = 0; i < 8; i++) {
+        r3_ellipsoid(v3_(JAR[i].x, JAR[i].y, JAR[i].z), v3_(JAR[i].r, 0, 0), v3_(0, JAR[i].h, 0), v3_(0, 0, JAR[i].r), skin(JAR[i].s), 1, &l);
+        r3_ellipsoid(v3_(JAR[i].x, JAR[i].y + JAR[i].h, JAR[i].z), v3_(JAR[i].r * 0.55f, 0, 0), v3_(0, 0.13f, 0), v3_(0, 0, JAR[i].r * 0.55f), skin(S_LEG), 0, &l);
+    }
+    /* a loaf on the board */
+    l.w = 215.0f; l.c = 60.0f; l.wd = v3_(0, 1, 0);
+    r3_ellipsoid(v3_(32.6f, 8.95f, 19.1f), v3_(0, 0, 0.75f), v3_(0, 0.72f, 0), v3_(1.35f, 0, 0), skin(S_ONION), 0, &l);
+    /* the tap, and its drip */
+    l.w = 90.0f; l.c = 150.0f; l.cd = unit(v3_(-0.2f, 0.7f, -0.3f));
+    r3_ellipsoid(vadd(t, v3_(0, 1.0f, 0)), v3_(0.18f, 0, 0), v3_(0, 0, 0.18f), v3_(0, 1.05f, 0), skin(S_GOLD), 0, &l);
+    r3_ellipsoid(vadd(t, v3_(0, 1.95f, 0.95f)), v3_(0.15f, 0, 0), v3_(0, 0.15f, 0), v3_(0, 0, 1.05f), skin(S_GOLD), 0, &l);
+    r3_ellipsoid(vadd(t, v3_(0, 1.65f, 1.85f)), v3_(0.15f, 0, 0), v3_(0, 0, 0.15f), v3_(0, 0.34f, 0), skin(S_GOLD), 0, &l);
+    r3_ellipsoid(vadd(t, v3_(0, 1.35f, 0.1f)), v3_(0.5f, 0, 0), v3_(0, 0.09f, 0), v3_(0, 0, 0.09f), skin(S_GOLD), 0, &l);
+    dr -= fm_floorf(dr);
+    {
+        float f = dr > 0.8f ? (dr - 0.8f) * 2.5f : 0.0f, y = 10.3f - 21.0f * f * f;
+        if (y > 6.1f) r3_ellipsoid(v3_(22.0f, y, 2.47f), v3_(0.05f + 0.05f * dr, 0, 0), v3_(0, 0, 0.05f + 0.05f * dr), v3_(0, 0.09f + 0.05f * dr, 0), skin(S_PLATE), 0, &l);
+    }
+    /* what is in the refrigerator: milk, a cheese, and a fly too cold to fly */
+    if (leaf_st) {
+        l.w = 60.0f; l.c = 224.0f; l.wd = l.cd = unit(v3_(0.3f, 0.9f, 0));
+        r3_ellipsoid(v3_(3.6f, 13.0f, 17.6f), v3_(0.8f, 0, 0), v3_(0, 1.5f, 0), v3_(0, 0, 0.8f), skin(S_MUG), 0, &l);
+        r3_ellipsoid(v3_(3.6f, 12.25f, 21.3f), v3_(1.1f, 0, 0), v3_(0, 0.75f, 0), v3_(0, 0, 1.1f), skin(S_WOOL), 1, &l);
+        r3_ellipsoid(v3_(3.4f, 2.1f, 21.0f), v3_(1.2f, 0, 0), v3_(0, 0.75f, 0), v3_(0, 0, 1.2f), skin(S_GOLD), 0, &l);
+        if (!g.eaten) {
+            v3 d = DINNER;
+            float b = 0.12f * fm_sinf(g.t * 70.0f) * (fm_sinf(g.t * 2.3f) > 0.55f ? 1.0f : 0.0f);
+            r3_ellipsoid(d, v3_(0, 0, 0.3f), v3_(0, 0.27f, 0), v3_(0.45f, 0, 0), skin(S_IRONS), 0, &l);
+            r3_ellipsoid(vadd(d, v3_(0.52f, 0.05f, 0)), v3_(0, 0, 0.24f), v3_(0, 0.2f, 0), v3_(0.17f, 0, 0), skin(S_WOOL), 0, &l);
+            for (i = 0; i < 2; i++) {
+                float s = i ? 1.0f : -1.0f;
+                r3_ellipsoid(vadd(d, v3_(-0.3f, 0.27f + b, s * 0.26f)), v3_(0, 0, 0.15f), v3_(0, 0.02f, 0), v3_(-0.42f, 0, s * 0.12f), skin(S_PLATE), 0, &l);
+            }
+        }
+    }
+    /* the lamp on its wire */
+    l.bright = 1;
+    r3_line(v3_(lamp.x, 28.0f, lamp.z), v3_(lamp.x, lamp.y + 1.2f, lamp.z), ADD(40, 30, 20));
+    r3_ellipsoid(lamp, v3_(SHADE_R, 0, 0), v3_(0, SHADE_R * 0.8f, 0), v3_(0, 0, SHADE_R), skin(S_SHADE), 1, &l);
+}
+static void draw_things(void) { leaf_draw(); if (room == 0) draw_library(); else draw_kitchen(); }
+
 static void draw_glows(void)
 {
     int i;
-    r3_glow(v3_(SHADE.x, SHADE.y, SHADE.z), 4.6f, ADD(80, 52, 24));
-    r3_glow(v3_(48.6f, 3.4f, 20.0f), 7.0f, ADD(72, 36, 12));
-    r3_glow(v3_(38.2f, 6.1f, 20.8f), 1.5f, ADD(80, 52, 20));
+    float wx = ROOMS[room].win[0] + 0.4f, ww = ROOMS[room].win[1] - ROOMS[room].win[0] - 0.8f, wy = ROOMS[room].win[2], wh = ROOMS[room].win[3] - ROOMS[room].win[2] - 0.4f;
+    r3_glow(SHADE, 4.6f, ADD(80, 52, 24));
+    if (room == 0) {
+        r3_glow(v3_(48.6f, 3.4f, 20.0f), 7.0f, ADD(72, 36, 12));
+        r3_glow(v3_(38.2f, 6.1f, 20.8f), 1.5f, ADD(80, 52, 20));
+        if (leaf_st == 2) r3_glow(v3_(0.8f, 8.0f, 21.0f), 5.0f, ADD(40, 36, 24));
+    } else {
+        r3_glow(v3_(21.6f, 4.8f, 32.4f), 3.4f, ADD(72, 32, 8));
+        for (i = 0; i < 4; i++) {        /* steam */
+            float t = g.t * 0.5f + (float)i * 0.25f;
+            t -= fm_floorf(t);
+            r3_glow(v3_(22.5f + 0.5f * t + 0.2f * fm_sinf(g.t + (float)i * 2.0f), 11.9f + 3.0f * t, 36.0f), 0.35f + 0.8f * t, t < 0.6f ? ADD(32, 32, 32) : ADD(16, 16, 16));
+        }
+        if (leaf_st) r3_glow(v3_(7.4f, 9.0f, 19.6f), 8.0f * leaf_a, ADD(40, 52, 64));
+    }
     for (i = 0; i < 70; i++) {           /* dust, turning in the moonlight */
         uint32_t h = (uint32_t)i * 2654435761u;
         float a = (float)(h >> 24) * (1.0f / 256.0f), b = (float)(h >> 16 & 255u) * (1.0f / 256.0f), t = g.t * 0.02f + (float)(h >> 8 & 255u) * (1.0f / 256.0f);
         v3 p;
         t -= fm_floorf(t);
-        p = v3_(18.4f + 11.2f * a + t * 5.4f, 9.2f + 14.6f * b - t * 12.0f, 0.6f + t * 17.4f);
+        p = v3_(wx + ww * a + t * 5.4f, wy + wh * b - t * 12.0f, 0.6f + t * 17.4f);
         p.x += 0.4f * fm_sinf(g.t * 0.7f + a * 20.0f);
         p.y += 0.4f * fm_sinf(g.t * 0.5f + b * 20.0f);
         if (p.y > 0.2f) r3_dot(p, i & 1 ? ADD(56, 72, 112) : ADD(32, 44, 80));
@@ -840,7 +1068,7 @@ static void draw_glows(void)
 
 static void fire_step(void)              /* flames climbing: each point the one below it, cooler, and a step aside */
 {
-    uint8_t *t = textures + (uint32_t)T_FIRE * TEX_BYTES;
+    uint8_t *t = textures + (uint32_t)slot_of(T_FIRE) * TEX_BYTES;
     int x, y;
     for (x = 0; x < 64; x++) {
         int e = x < 32 ? x : 63 - x;
@@ -996,23 +1224,29 @@ static void marker(v3 p, uint16_t c)     /* the job, on the screen or at its edg
 
 static void hud(void)
 {
-    static const char *const JOB[6] = {"GRAB THE WOOL", "REEL IT IN: K2", "HANG IT UP", "CUT IT DOWN", "UNLOCK THE DOOR", "THE LIBRARY"};
+    static const char *const FROM[3] = {"THE WEB: FIRST LESSONS", "THE LIBRARY", "THE KITCHEN"};
     uint32_t now = plat_ms();
     char b[32];
     if (g.st == ST_TITLE) {
         big_name(16);
         dim_rows(158, 222);
         mid(162, &FONT_M, "PRESS PLAY", C_WHITE);
-        mid(188, &FONT_XS, "KEYS: WALK BACK JUMP WEB CUT", RGB(214, 206, 190));
+        words(24, 185, &FONT_S, "<", RGB(255, 190, 100));
+        words(210, 185, &FONT_S, ">", RGB(255, 190, 100));
+        mid(185, &FONT_S, FROM[g.start], RGB(255, 190, 100));
         b[0] = 0;
-        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); }
-        else put(b, sizeof b, "THE LIBRARY  -  TEST 4");
-        mid(204, &FONT_XS, b, RGB(255, 190, 100));
+        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); put(b, sizeof b, "  -  TEST 5"); }
+        else put(b, sizeof b, "SELECT: START - TEST 5");
+        mid(206, &FONT_XS, b, RGB(214, 206, 190));
     } else {
         const char *say = 0;
-        int key = held.on && held.obj == L_KEY;
-        for (int i = 0; i < ntied; i++) key |= tied[i].obj == L_KEY;
-        if (g.job == J_GRAB) marker(vmad(lo[L_WOOL].p, v3_(0, 1, 0), 0.7f), RGB(255, 214, 120));
+        int key = held.on && kind(held.obj) == L_KEY;
+        for (int i = 0; i < ntied; i++) key |= kind(tied[i].obj) == L_KEY;
+        if (room == 1) {
+            if (g.job == J_FRIDGE) marker(HANDLE, RGB(255, 214, 120));
+            else if (g.job == J_DINNER) marker(vadd(DINNER, v3_(0, 0.5f, 0)), RGB(255, 214, 120));
+        } else if (g.job >= J_DOOR && g.job != J_FREE) marker(v3_(1.0f, 9.0f, 21.0f), RGB(255, 214, 120));
+        else if (g.job == J_GRAB) marker(vmad(lo[L_WOOL].p, v3_(0, 1, 0), 0.7f), RGB(255, 214, 120));
         else if (g.job == J_KEY) marker(key ? KEYHOLE : vmad(lo[L_KEY].p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
         if (spid.mode != M_WALK) ;
         else if (held.on) say = lo[held.obj].mass > 5.0f ? "K2: GO TO IT   CUT: LET GO" : "WEB: TIE IT THERE   K2: REEL   CUT: LET GO";
@@ -1040,13 +1274,15 @@ static void hud(void)
                 cv_rect(xi - 4, yi, 3, 1, c); cv_rect(xi + 2, yi, 3, 1, c); cv_rect(xi, yi - 4, 1, 3, c); cv_rect(xi, yi + 2, 1, 3, c);
             }
         }
-        words(8, 5, &FONT_XS, JOB[g.job], RGB(255, 226, 170));
+        words(8, 5, &FONT_XS, JOBS[g.job][2], RGB(255, 226, 170));
         if (say) { dim_rows(206, 221); mid(206, &FONT_XS, say, RGB(214, 224, 240)); }
         if (now < g.msg_until && g.msg[0][0]) {
             dim_rows(24, 72);
             mid(27, &FONT_M, g.msg[0], C_WHITE);
             mid(52, &FONT_S, g.msg[1], RGB(255, 200, 120));
         }
+        for (int k = 1; k <= 4; k++) if (g.fade * 4.4f > (float)k) dim_rows(0, SCR);
+        if (g.fade > 0.95f) dim_rows(0, SCR);
         if (g.st == ST_PAUSE) { dim_rows(100, 140); mid(108, &FONT_M, "PAUSED", C_WHITE); }
     }
 #ifndef PLAT_HOST
@@ -1111,7 +1347,8 @@ void app_frame(void)
         g.t += dt;
         if (g.t > 4000.0f) g.t = 0.0f;
         if (g.st == ST_PLAY && g.job != J_FREE) g.time += dt;
-        spider_step(dt);
+        if (g.go < 0) spider_step(dt);
+        doors(dt);
         moth_step(dt);
         loose_step(dt);
         if (g.st == ST_PLAY) jobs(dt);
@@ -1134,16 +1371,26 @@ void app_frame(void)
         g.fire_t += dt;
         if (g.fire_t > 0.055f) { g.fire_t = 0.0f; fire_step(); }
         {                                /* what is near is what is heard */
-            v3 a = vsub(spid.p, v3_(48.0f, 3.0f, 20.0f)), c = vsub(spid.p, mo.p);
+            v3 a = vsub(spid.p, v3_(ROOMS[room].fire[0], ROOMS[room].fire[1], ROOMS[room].fire[2])), c = vsub(spid.p, mo.p);
             static int32_t tick;
             int32_t tk = (int32_t)(g.t + 0.5f);
             float cl;
-            amb_fire = 0.06f + 14.0f / (vdot(a, a) + 45.0f);
-            amb_moth = mo.st == FLY ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
+            amb_fire = room == 0 ? 0.06f + 14.0f / (vdot(a, a) + 45.0f) : 0.03f + 5.0f / (vdot(a, a) + 45.0f);
+            amb_moth = room == 0 && mo.st == FLY ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
             amb_cricket = spid.p.z < 6.0f ? 0.8f : 0.4f;
             a = vsub(spid.p, v3_(25.0f, 10.0f, 37.0f));
             cl = 5.0f / (vdot(a, a) + 50.0f);
-            if (tk != tick) { tick = tk; snd(SND_TRI, tk & 1 ? 1250.0f : 980.0f, cl, 9.0f, 0.0f); }
+            if (room == 1) {
+                static float was;
+                float dr = g.t * 0.4f;
+                dr -= fm_floorf(dr);
+                a = vsub(spid.p, v3_(22.0f, 6.0f, 2.5f));
+                if (dr < was) snd(SND_SINE, 1150.0f, 6.0f / (vdot(a, a) + 40.0f), 26.0f, 9000.0f);           /* plink */
+                was = dr;
+                a = vsub(spid.p, v3_(4.0f, 4.0f, 19.6f));
+                amb_hum = 3.0f / (vdot(a, a) + 60.0f);
+            } else amb_hum = 0.0f;
+            if (tk != tick && room == 0) { tick = tk; snd(SND_TRI, tk & 1 ? 1250.0f : 980.0f, cl, 9.0f, 0.0f); }
         }
     }
     camera(dt);
@@ -1199,21 +1446,15 @@ void app_init(void)
         set.best = 0;
         set.fast = 0;
         set.numbers = 1;                 /* (on while the room is a test) */
-        set.rsv[0] = set.rsv[1] = 0;
+        set.learned = set.rsv = 0;
     }
 }
 
 void app_ui_init(void)
 {
-    int t, x, y;
-    room_make();
-    for (t = 0; t < (int)ASSET_LUX; t++) lightmap[t] = LIGHT[t];
-    for (t = 0; t < NTEX; t++) {
-        uint8_t *d = textures + (uint32_t)t * TEX_BYTES;
-        for (x = 0; x < 4096; x++) d[x] = TEXTURES[t][x];
-        for (y = 0; y < 32; y++) for (x = 0; x < 32; x++) d[4096 + y * 32 + x] = d[y * 128 + x * 2];
-        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) d[5120 + y * 16 + x] = d[y * 256 + x * 4];
-    }
+    int t;
+    g.start = set.learned ? 1 : 0;
+    room_load(0);
     lut_make();
     eng.fb = cv_px;
     eng.zb = zbuf;
@@ -1235,7 +1476,7 @@ int app_expect(const char *what, int *got)
     struct { const char *n; int v; } E[] = {
         {"state", g.st}, {"job", g.job}, {"held", held.on ? held.obj : -1}, {"tied", ntied}, {"aimobj", aim_obj}, {"hung", (int)(g.hung * 10.0f)}, {"keyy", (int)lo[L_KEY].p.y}, {"woolx", (int)lo[L_WOOL].p.x}, {"ring", g.ring}, {"mode", spid.mode}, {"steps", (int)spid.steps},
         {"x", (int)spid.p.x}, {"y", (int)spid.p.y}, {"z", (int)spid.p.z}, {"nx", (int)(spid.n.x * 1.01f)}, {"ny", (int)(spid.n.y * 1.01f)}, {"nz", (int)(spid.n.z * 1.01f)},
-        {"quads", nquads == ASSET_QUADS && nlux == ASSET_LUX}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)eng.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
+        {"quads", nquads == (int)ROOM_QUADS[room] && nlux == (int)ROOM_LUX[room]}, {"room", room}, {"leaf", leaf_st}, {"eaten", g.eaten}, {"load", (int)(g.load * 10.0f)}, {"start", g.start}, {"slots", nslot}, {"trips", host_trips}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)eng.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
     };
     if (!strncmp(what, "pose", 4)) {     /* poseN: stand it somewhere */
         static const struct { v3 o, d, f; } PO[] = {
@@ -1266,12 +1507,27 @@ int app_expect(const char *what, int *got)
         return 1;
     }
     if (!strncmp(what, "grab", 4)) { grab(what[4] - '0'); *got = 1; return 1; }
+    if (!strncmp(what, "at", 2) && what[2] >= '0' && what[2] <= '9') {       /* atX.Y.Z.D: drop it on what is below there, looking D degrees round */
+        int v[4] = {0, 0, 0, 0}, k = 0;
+        hit_t h;
+        for (const char *c = what + 2; *c; c++) if (*c == '.') k++; else v[k] = v[k] * 10 + *c - '0';
+        *got = 0;
+        if (ray(v3_((float)v[0], (float)v[1], (float)v[2]), v3_(0, -1, 0), 40, &h)) {
+            stand(h.p, v3_(cosf((float)v[3] / 57.296f), 0, sinf((float)v[3] / 57.296f)));
+            spid.surf = h.surf;
+            *got = 1;
+        }
+        return 1;
+    }
+    if (!strcmp(what, "opened")) { if (!leaf_st) leaf_open(); *got = 1; return 1; }
+    if (!strcmp(what, "onhandle")) { tie(HANDLE); *got = 1; return 1; }
     if (!strcmp(what, "overdoor")) { tie(v3_(0.62f, 19.5f, 24.1f)); *got = 1; return 1; }
     if (!strcmp(what, "tochance")) { v3 a = v3_(20.0f, 26.6f, 20.0f); tie(a); *got = 1; return 1; }
     if (!strcmp(what, "inside")) {       /* things that have got out of the room, or into something */
         *got = 0;
         for (int i = 0; i < NLOOSE; i++) {
             v3 p = lo[i].p;
+            if (lo[i].shut) continue;
             if (p.x < 0.1f || p.x > 51.9f || p.y < 0.1f || p.y > 27.9f || p.z < 0.1f || p.z > 39.9f || p.x != p.x) (*got)++;
         }
         return 1;

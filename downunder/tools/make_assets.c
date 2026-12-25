@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * DOWN UNDER: makes assets.h on the computer: the textures, the ellipsoids' pictures, and the library's light (lamp, fire,
- * candle and moon with soft shadows, then two bounces). cc -O3 -march=native -fopenmp tools/make_assets.c -I. -I../include -lm */
+ * DOWN UNDER: makes assets.h on the computer: the textures, the ellipsoids' pictures, and each room's light (lamp, fires
+ * and moon with soft shadows, then two bounces; the kitchen's twice: with the refrigerator shut and open). cc -O3 -march=native -fopenmp tools/make_assets.c -I. -I../include -lm */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,6 +171,64 @@ static void textures(void)
         if (x < 3) p = P(MAHOG, 2);
         tex[T_COVER][y * 64 + x] = p;
     }
+    EACH {                                               /* the kitchen's floor: cream and dark tiles */
+        int a = (x / 32 + y / 32) & 1, ex = x % 32, ey = y % 32;
+        float u = x / 64.0f, v = y / 64.0f, s = (a ? 2.0f : 5.0f) + (fbm(u, v, 6, 211) - 0.45f) * 3.0f + (hash2(x, y, 212) - 0.5f) * 0.5f;
+        if (!ex || !ey) s -= 1.6f; else if (ex == 1 || ey == 1) s += 0.7f;
+        tex[T_CHECK][y * 64 + x] = P(a ? BLUE : CREAM, s);
+    }
+    EACH {                                               /* wall tiles, one in four with a blue flower */
+        int tx = x / 32, ty = y / 32, ex = x % 32, ey = y % 32;
+        float dx = ex - 15.5f, dy = ey - 15.5f, r = sqrtf(dx * dx + dy * dy), th = atan2f(dy, dx), s = 5.6f + (hash2(tx, ty, 221) - 0.5f) * 0.8f - ey * 0.02f;
+        uint8_t p = P(CREAM, s + (hash2(x, y, 222) - 0.5f) * 0.5f);
+        if (tx == ty && tx == 0) { if (r < 7.5f + 2.5f * cosf(5 * th)) p = P(BLUE, 4 + r * 0.2f); if (r < 2.6f) p = P(GOLD, 5); }
+        if (!ex || !ey) p = P(STONE, 2.6f); else if (ex == 1 || ey == 1) p = P(CREAM, 7); else if (ex == 31 || ey == 31) p = P(CREAM, 4.2f);
+        tex[T_WTILE][y * 64 + x] = p;
+    }
+    EACH { UV;                                           /* green painted cupboard doors, a brass knob */
+        int d = x < 63 - x ? x : 63 - x, e = y < 63 - y ? y : 63 - y, m = d < e ? d : e;
+        float s = 4.4f + (noise(u * 40, v * 5, 64, 231) - 0.5f) * 0.9f, dx = x - 53.5f, dy = y - 24.5f, r = sqrtf(dx * dx + dy * dy);
+        uint8_t p;
+        if (m == 0) s = 0.8f;
+        if (m == 9 || m == 10) s += (x < 32 && m == d) || (y < 32 && m == e) ? -1.7f : 1.5f;
+        p = P(GREEN, s);
+        if (r < 3.3f) p = P(GOLD, 5.6f - (dx + dy) * 0.5f); else if (r < 4.4f) p = P(GREEN, 1.6f);
+        tex[T_CUP][y * 64 + x] = p;
+    }
+    EACH { UV; float s = 0.7f + fbm(u, v, 10, 241) * 1.6f + (hash2(x, y, 242) - 0.5f) * 0.7f - (y % 32 == 0) * 0.8f + (y % 32 == 1) * 0.9f;
+        if (x % 32 == 3 && y % 32 == 5) s += 2; tex[T_IRON][y * 64 + x] = P(BLUE, s); }
+    EACH {                                               /* red gingham */
+        int a = (x / 8) & 1, b = (y / 8) & 1;
+        float w = ((x + y) & 1) * 0.5f;
+        tex[T_GING][y * 64 + x] = a && b ? P(RED, 4.6f + w) : a || b ? (((x + y) & 1) ? P(RED, 5.6f) : P(CREAM, 5.2f)) : P(CREAM, 6.2f + w);
+    }
+    EACH { UV; tex[T_ENAMEL][y * 64 + x] = P(CREAM, 5.9f + (fbm(u, v, 4, 251) - 0.45f) * 1.2f + (hash2(x, y, 252) - 0.5f) * 0.5f); }
+    EACH { UV; float s = 4.3f + (fbm(u, v, 6, 255) - 0.45f) * 2.2f + (hash2(x, y, 256) - 0.5f) * 0.5f; tex[T_BUTTER][y * 64 + x] = (x + y) & 1 ? P(GOLD, s - 0.5f) : P(CREAM, s + 0.8f); }
+    EACH { UV; float vn = fabsf(fbm(u, v, 5, 261) - 0.47f);
+        tex[T_BENCH][y * 64 + x] = P(vn < 0.018f ? STONE : CREAM, vn < 0.018f ? 3.2f : 4.6f + fbm(u, v, 8, 262) * 1.8f + (hash2(x, y, 263) - 0.5f) * 0.5f); }
+    EACH { UV;                                           /* what shows of the kitchen from its doorway */
+        float dy = v - 0.5f, z = 1 / (fabsf(dy) + 0.02f), fx = (u - 0.5f) * z, glow = expf(-((u - 0.5f) * (u - 0.5f) * 9 + (v - 0.3f) * (v - 0.3f) * 22));
+        uint8_t p = P(CREAM, 0.2f + glow * 2.6f + (hash2(x, y, 271) - 0.5f) * 0.8f);
+        if (dy > 0.09f) { int c = ((int)floorf(fx * 0.9f + 40) + (int)floorf(z * 0.9f)) & 1; p = P(c ? CREAM : BLUE, (c ? 1.9f : 0.2f) + glow * 1.4f + (hash2(x, y, 272) - 0.5f) * 0.8f); }
+        if (fabsf(u - 0.5f) < 0.085f && v > 0.3f && v < 0.64f) p = P(CREAM, 2.7f + (u < 0.5f) * 0.7f);
+        if (v < 0.13f + 0.02f * (x & 1) && fabsf(u - 0.36f) < 0.09f) p = P(GOLD, 7);
+        tex[T_VIEWK][y * 64 + x] = p;
+    }
+    EACH { UV;                                           /* and of the library from the kitchen: firelight on wood */
+        float dx = u - 0.5f, dy = v - 0.55f, glow = expf(-(dx * dx * 26 + dy * dy * 40)), n = noise(u * 30, v * 6, 64, 281);
+        uint8_t p = P(v < 0.42f ? GREEN : MAHOG, 0.2f + glow * 2.0f + n * 0.6f);
+        if (v > 0.66f) p = P(fabsf(dx) < 0.2f + (v - 0.66f) * 0.6f ? RED : OAK, 0.3f + glow * 1.7f + n * 0.8f);
+        if (fabsf(dx) < 0.12f && v > 0.40f && v < 0.66f) p = P(STONE, 1.6f + glow * 1.4f + n);
+        if (fabsf(dx) < 0.07f && v > 0.47f && v < 0.65f) p = P(GOLD, 2.6f + 3.4f * (v - 0.47f) / 0.18f + n - 0.5f);
+        tex[T_VIEWL][y * 64 + x] = p;
+    }
+    EACH { UV; float s = 4.6f + 1.3f * sinf(u * 6.2832f * 9 + v * 2) + (hash2(x, y, 291) - 0.5f);
+        skin[S_ONION][y * 64 + x] = P(v < 0.1f ? CREAM : v > 0.92f ? MAHOG : OAK, v < 0.1f ? 4 : s); }
+    EACH { UV; float dx = u - 0.5f, dy = v - 0.5f, r = sqrtf(dx * dx + dy * dy); skin[S_COPPER][y * 64 + x] = P(r > 0.42f ? OAK : MAHOG, (r > 0.42f ? 5.4f : 6.2f) + 0.7f * sinf(r * 70) + (hash2(x, y, 301) - 0.5f) * 0.6f); }
+    EACH { UV; skin[S_MUG][y * 64 + x] = P(v < 0.13f || (v > 0.52f && v < 0.60f) ? BLUE : CREAM, v < 0.13f ? 3.4f : v > 0.52f && v < 0.60f ? 4 : 6.2f + (hash2(x, y, 311) - 0.5f) * 0.6f); }
+    EACH { UV; float dx = u - 0.5f, dy = v - 0.5f, r = sqrtf(dx * dx + dy * dy) * 2, th = atan2f(dy, dx); int blue = (r > 0.72f && r < 0.8f) || (r > 0.84f && r < 0.94f && sinf(th * 14) > 0) || r < 0.26f + 0.12f * cosf(th * 6);
+        skin[S_PLATE][y * 64 + x] = P(blue ? BLUE : CREAM, blue ? 4.4f : 6.3f); }
+    EACH { UV; skin[S_IRONS][y * 64 + x] = P(BLUE, 1.2f + fbm(u, v, 9, 321) * 2.2f); }
     EACH { UV;                                           /* wool wound three ways */
         float s = 3.6f + 1.9f * sinf((v < 0.33f ? v * 9 + u * 2 : v < 0.66f ? v * 7 - u * 4 : v * 8 + u * 5) * 6.2832f) + (hash2(x, y, 201) - 0.5f) * 1.2f;
         skin[S_WOOL][y * 64 + x] = P(RED, s + 0.8f);
@@ -250,18 +308,23 @@ static float point(v3 p, v3 n, v3 at, float jitter, float power, float soft, int
     return sum / ns;
 }
 static v3 quad_n(const face_t *q) { float s = q->neg ? -1 : 1; return v3_(q->an == 0 ? s : 0, q->an == 1 ? s : 0, q->an == 2 ? s : 0); }
+static int lit;                                          /* 1: the refrigerator is open */
 static lum_t direct(v3 p, v3 n)
 {
     lum_t r = {0, 0};
     hit_t h;
-    v3 sh = SHADE;
+    const room_t *R = &ROOMS[room];
+    v3 sh = SHADE, foot = v3_(sh.x, sh.y - SHADE_R - 0.12f, sh.z), d0 = nrm(vsub(p, sh));
     /* the lamp: out of the shade's open foot, and some through its glass */
-    v3 foot = v3_(sh.x, sh.y - SHADE_R - 0.12f, sh.z);
-    r.w += point(p, n, foot, 0.8f, 17.0f, 2.5f, 24);
-    r.w += point(p, n, v3_(sh.x, sh.y + SHADE_R + 0.1f, sh.z), 0.9f, 9.0f, 2.5f, 16);
-    { v3 d = nrm(vsub(p, sh)); r.w += point(p, n, vmad(sh, d, SHADE_R + 0.06f), 0.0f, 9.0f, 2.5f, 1); }
-    r.w += point(p, n, v3_(48.9f, 3.2f, 20), 4.2f, 74.0f, 26.0f, 48);     /* the fire */
-    r.w += point(p, n, v3_(38.2f, 6.5f, 20.8f), 0.25f, 5.0f, 2.5f, 12);  /* the candle */
+    r.w += point(p, n, foot, 0.8f, R->lamp[0], 2.5f, 24);
+    r.w += point(p, n, v3_(sh.x, sh.y + SHADE_R + 0.1f, sh.z), 0.9f, R->lamp[1], 2.5f, 16);
+    r.w += point(p, n, vmad(sh, d0, SHADE_R + 0.06f), 0.0f, R->lamp[2], 2.5f, 1);
+    for (int i = 0; i < 2 + lit; i++) {
+        const emit_t *e = &R->em[i];
+        float l = e->n ? point(p, n, v3_(e->x, e->y, e->z), e->jit, e->power, e->soft, e->n) : 0;
+        r.w += l * (1 - e->cool);
+        r.c += l * e->cool;
+    }
     /* the moon, through the window's panes */
     v3 m = nrm(MOON);
     float c = vdot(n, m), sum = 0;
@@ -273,7 +336,7 @@ static lum_t direct(v3 p, v3 n)
     r.c += c * sum / 24 * 1.5f;
     sum = 0;                                             /* and the sky's own glow in it */
     for (int i = 0; i < 24; i++) {
-        v3 q = v3_(18.3f + rnd() * 11.4f, 9.3f + rnd() * 14.4f, 0.7f), d = vsub(q, p);
+        v3 q = v3_(R->win[0] + 0.3f + rnd() * (R->win[1] - R->win[0] - 0.6f), R->win[2] + 0.3f + rnd() * (R->win[3] - R->win[2] - 0.6f), 0.7f), d = vsub(q, p);
         float l2 = vdot(d, d), l = sqrtf(l2), cn = vdot(n, d) / l, cw = -d.z / l;
         if (cn > 0 && cw > 0 && seen(p, q)) sum += cn * cw / (l2 + 1);
     }
@@ -303,7 +366,7 @@ static lum_t sample(const lum_t *m, int surf, v3 p, float *alb)
     float c[3] = {p.x, p.y, p.z};
     int i = (int)((c[q->au] - q->o[q->au]) / q->a * (q->lw - 1) + .5f), j = (int)((c[q->av] - q->o[q->av]) / q->b * (q->lh - 1) + .5f);
     i = i < 0 ? 0 : i > q->lw - 1 ? q->lw - 1 : i; j = j < 0 ? 0 : j > q->lh - 1 ? q->lh - 1 : j;
-    *alb = talb[q->tex];
+    *alb = talb[slots[q->tex]];
     return m[q->lm + j * q->lw + i];
 }
 static void fix(lum_t *m)                                /* luxels inside a box take their neighbours' light */
@@ -353,15 +416,9 @@ static void gather(const lum_t *from, lum_t *to, int ns)
     }
 }
 
-int main(int argc, char **argv)
+static void bake(FILE *f, const char *name)
 {
-    FILE *f = fopen(argc > 1 ? argv[1] : "assets.h", "w");
-    textures();
-    room_make();
-    fprintf(stderr, "%d boxes, %d quads, %d luxels\n", NBOX, nquads, nlux);
-    if (nlux > MAXLUX || nquads >= MAXQ) { fprintf(stderr, "too many\n"); return 1; }
-    for (int t = 0; t < NTEX; t++) { float s = 0; for (int i = 0; i < 4096; i++) if (tex[t][i] < 64) s += RAMPA[tex[t][i] >> 3] * powf(((tex[t][i] & 7) + 1) / 5.0f, 1.6f); talb[t] = s / 4096; }
-    dir_ = calloc(MAXLUX, sizeof *dir_); ind = calloc(MAXLUX, sizeof *ind); tot = calloc(MAXLUX, sizeof *tot); bad = calloc(MAXLUX, 1);
+    memset(dir_, 0, MAXLUX * sizeof *dir_); memset(ind, 0, MAXLUX * sizeof *ind); memset(bad, 0, MAXLUX);
 #pragma omp parallel for schedule(dynamic)
     for (int k = 0; k < nquads; k++) {
         const face_t *q = &quads[k];
@@ -380,12 +437,32 @@ int main(int argc, char **argv)
         fix(ind);
         for (int i = 0; i < MAXLUX; i++) { tot[i].w = dir_[i].w + ind[i].w; tot[i].c = dir_[i].c + ind[i].c; }
     }
-    fprintf(f, "/* made by tools/make_assets.c: don't edit */\n#define ASSET_LUX %d\n#define ASSET_QUADS %d\nstatic const uint16_t LIGHT[ASSET_LUX] = {", nlux, nquads);
+    fprintf(f, "static const uint16_t %s[%d] = {", name, nlux);
     for (int i = 0; i < nlux; i++) {                     /* the square root: even steps to the eye */
         float w = sqrtf(tot[i].w * 1.15f + 0.004f) * 240, c = sqrtf(tot[i].c * 1.25f + 0.016f) * 224;
         fprintf(f, "%s%d,", i % 24 ? "" : "\n", (int)(w > 240 ? 240 : w) << 8 | (int)(c > 224 ? 224 : c));
     }
-    fprintf(f, "\n};\nstatic const uint8_t TEXTURES[%d][4096] = {\n", NTEX - 0);
+    fprintf(f, "\n};\n");
+}
+
+int main(int argc, char **argv)
+{
+    FILE *f = fopen(argc > 1 ? argv[1] : "assets.h", "w");
+    int most = 0, lx[NROOM], qn[NROOM];
+    textures();
+    for (int t = 0; t < NTEX; t++) { float s = 0; for (int i = 0; i < 4096; i++) if (tex[t][i] < 64) s += RAMPA[tex[t][i] >> 3] * powf(((tex[t][i] & 7) + 1) / 5.0f, 1.6f); talb[t] = s / 4096; }
+    dir_ = calloc(MAXLUX, sizeof *dir_); ind = calloc(MAXLUX, sizeof *ind); tot = calloc(MAXLUX, sizeof *tot); bad = calloc(MAXLUX, 1);
+    fprintf(f, "/* made by tools/make_assets.c: don't edit */\n");
+    for (int r = 0; r < NROOM; r++) {
+        room_make(r);
+        fprintf(stderr, "room %d: %d boxes, %d quads, %d luxels, %d textures\n", r, NBOX, nquads, nlux, nslot);
+        if (NBOX > MAXBOX || nlux > MAXLUX || nquads > MAXQ - 14 || nslot >= NSLOT) { fprintf(stderr, "too many\n"); return 1; }
+        lx[r] = nlux; qn[r] = nquads;
+        if (nlux > most) most = nlux;
+        bake(f, r ? "LIGHT1" : "LIGHT0");
+        if (r == 1) { lit = 1; leaf_put(2); bake(f, "LIGHT2"); lit = 0; }
+    }
+    fprintf(f, "#define ASSET_LUX %d\nstatic const uint16_t ROOM_LUX[%d] = {%d, %d}, ROOM_QUADS[%d] = {%d, %d};\nstatic const uint8_t TEXTURES[%d][4096] = {\n", most, NROOM, lx[0], lx[1], NROOM, qn[0], qn[1], NTEX);
     for (int t = 0; t < NTEX; t++) { fprintf(f, "{"); if (t == T_FIRE) fprintf(f, "0"); else for (int i = 0; i < 4096; i++) fprintf(f, "%d,", tex[t][i]); fprintf(f, "},\n"); }
     fprintf(f, "};\nstatic const uint8_t SKINS[%d][4096] = {\n", NSKIN);
     for (int t = 0; t < NSKIN; t++) { fprintf(f, "{"); for (int i = 0; i < 4096; i++) fprintf(f, "%d,", skin[t][i]); fprintf(f, "},\n"); }

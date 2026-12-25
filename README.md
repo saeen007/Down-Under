@@ -1,15 +1,15 @@
 # DOWN UNDER
 
-A 3D game for the M-VAVE FM-1. You are a huntsman spider in a big old Australian homestead. This is the first room, the library at night: a test of how well the FM-1 runs it.
+A 3D game for the M-VAVE FM-1. You are a huntsman spider in a big old Australian homestead. Two rooms so far, joined by a door: the library at night, and the kitchen.
 
-![The title page](docs/img/title.png)
+![The title page](docs/img/title.png) ![The kitchen](docs/img/kitchen.png)
 
 ## Controls
 
 | Control | What it does |
 |---|---|
 | PLAY, HOME | start and pause; title page (saves your best time) |
-| SELECT | turn |
+| SELECT | turn; on the title page, choose where to start |
 | K1 | tilt the view: anticlockwise looks up |
 | K2 | the reel: clockwise winds the thread in, or hoists what you tied last |
 | K3 | view nearer or further |
@@ -26,7 +26,14 @@ A 3D game for the M-VAVE FM-1. You are a huntsman spider in a big old Australian
 - **WEB** while holding a thing ties your end of the thread where the cross is. K2 then hoists it from wherever you are.
 - **CUT** lets go of what you hold, or drops what you tied last.
 
-You can walk on every surface, and stand on the loose things. The library's puzzle: get the brass key from the desk to the lock.
+You can walk on every surface, and stand on the loose things. 
+
+## The puzzles
+
+- **The library:** get the brass key from the desk to the lock. The door swings open; walk through.
+- **The kitchen:** the fridge is far too heavy to pull open. Its handle gives way under enough weight.
+
+A room stays as you left it until you go back to the title page.
 
 ## Build
 
@@ -38,7 +45,7 @@ fm1-base must be at `~/fm1-base` and JieLi's toolchain at `~/.jieli/toolchain`.
     ./sync.sh watch      the same whenever the code changes
     ./sync.sh host       run the tests in the simulator
 
-After changing the room or the textures, make `assets.h` again, from fm1-base with this app in it as `downunder`:
+After changing a room (`room.h`) or the textures, make `assets.h` again, from fm1-base with this app in it as `downunder`:
 
     gcc -O3 -march=native -ffast-math -fopenmp -w downunder/tools/make_assets.c -Idownunder -Iinclude -lm -o /tmp/mk
     /tmp/mk downunder/assets.h
