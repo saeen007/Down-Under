@@ -1,0 +1,36 @@
+wait 1500
+shot title.png
+tap PLAY
+wait 3700
+shot a0.png
+expect pose0 0
+wait 500
+shot a1.png
+expect pose1 1
+wait 500
+shot a2.png
+expect pose2 2
+wait 500
+shot a3.png
+expect pose3 3
+wait 500
+shot a4.png
+expect ring 1
+expect pose4 4
+wait 500
+shot a5.png
+expect pose5 5
+wait 500
+shot a6.png
+expect pose6 6
+wait 500
+shot a7.png
+expect pose7 7
+wait 500
+shot a8.png
+expect pose8 8
+wait 500
+shot a9.png
+expect pose9 9
+wait 500
+shot a10.png

@@ -1,0 +1,16 @@
+# DOWN UNDER's build settings (fm1-base tools/build.py)
+name = "DOWNUNDER"
+id_prefix = "FM-1_369"         # dev FM-1_36900, releases FM-1_369XXYYZZ
+usb_manufacturer = "saeen007"
+usb_product = "DOWN UNDER"
+o2 = ["r3d.c"]                 # the 3D engine
+words = "words.tsv"
+tagline = "a huntsman spider in a big old house"
+repo = "https://github.com/saeen007/Down-Under"
+licence = "GPL-3.0"
+credits = "Built on fm1-base by Charles Vestal."
+author = "Junaid Syed"
+description = "A 3D game for the FM-1. You are a huntsman spider in an old Australian homestead: walk on every wall and ceiling, swing on your web, and do the jobs the house gives you."
+tags = ["game"]
+install = "https://github.com/saeen007/Down-Under"
+screenshot = "docs/img/title.png"

@@ -1,0 +1,1180 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * DOWN UNDER for the M-VAVE FM-1: a huntsman spider in a big old house. The first room, the library at night.
+ * Part of the unity build (device/unity.c, host/plat_host.c), after the platform: gfx.c and announce.c are in scope.
+ * r3d.c draws; room.h is the room and what a ray meets; assets.h (tools/make_assets.c) its pictures and light. */
+#include "fastmath.h"
+#include "r3d.h"
+#include "room.h"
+#include "assets.h"
+
+static uint16_t zbuf[SCR * SCR] PLAT_POOL;
+static uint8_t textures[NTEX * TEX_BYTES] PLAT_POOL;
+static uint16_t lightmap[ASSET_LUX] PLAT_POOL;
+static uint16_t lut[16 * 8 * 64];
+static uint8_t heat[64 * 64];
+
+static uint32_t rnd_s = 0x2545F491u;
+static uint32_t rnd(void) { rnd_s ^= rnd_s << 13; rnd_s ^= rnd_s >> 17; rnd_s ^= rnd_s << 5; return rnd_s; }
+static float rf(void) { return (float)(rnd() >> 8) * (1.0f / 16777216.0f); }   /* 0..1 */
+static v3 unit(v3 a) { return vmul(a, fm_rsqrtf(vdot(a, a) + 1e-12f)); }
+static float len(v3 a) { return fm_sqrtf(vdot(a, a)); }
+static v3 lerp(v3 a, v3 b, float k) { return vmad(a, vsub(b, a), k); }
+
+/* =============================================================== settings === */
+#define SET_MAGIC 0x444E5531u            /* "DNU1" */
+typedef struct {
+    uint32_t magic, best;                /* the library's best time, in tenths of a second */
+    uint8_t fast, numbers, rsv[2];
+} settings_t;
+static settings_t set;
+static uint8_t set_dirty;
+
+/* ================================================================== sound === */
+/* a few small voices the game starts, and the room's own: the fire, crickets outside, the tall clock */
+enum { SND_SINE, SND_TRI, SND_NOISE };
+typedef struct { uint32_t ph, inc; int32_t slide; float amp, decay, lp; uint8_t kind; } voice_t;
+#define NV 8
+#define NEV 16
+static voice_t vo_[NV];
+static struct { uint32_t inc; int32_t slide; float amp, decay; uint8_t kind; } evq[NEV];
+static volatile uint32_t ev_w, ev_r;
+static volatile float amb_fire, amb_moth, amb_cricket;   /* 0..1, set by the main loop */
+static uint32_t nz = 0x1234567u, amb_t;
+static float gain_now, fire_lp, pop, moth_ph, cr_ph, wind_lp;
+
+/* hz, how loud 0..1, how long (ms to about a third), hz a second it slides */
+static void snd(int kind, float hz, float amp, float ms, float slide)
+{
+    uint32_t w = ev_w;
+    if (w - ev_r >= NEV)
+        return;
+    evq[w % NEV].kind = (uint8_t)kind;
+    evq[w % NEV].inc = (uint32_t)(hz * 97391.5f);
+    evq[w % NEV].slide = (int32_t)(slide * 2.2084f);
+    evq[w % NEV].amp = amp;
+    evq[w % NEV].decay = 1.0f - 1000.0f / (ms * 44100.0f);
+    ev_w = w + 1u;
+}
+
+void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+{
+    float gain = (float)master_q12 / 4096.0f * 8300000.0f * 0.5f, fire = amb_fire, moth = amb_moth, cr = amb_cricket;
+    uint32_t i, k, pkt;
+    while (plat_midi_in(&pkt, 0))
+        ;
+    while (ev_r != ev_w) {                               /* a new sound takes the quietest voice */
+        voice_t *v = &vo_[0];
+        for (k = 1; k < NV; k++)
+            if (vo_[k].amp < v->amp) v = &vo_[k];
+        k = ev_r % NEV;
+        v->ph = 0; v->inc = evq[k].inc; v->slide = evq[k].slide; v->amp = evq[k].amp; v->decay = evq[k].decay; v->kind = evq[k].kind; v->lp = 0;
+        ev_r = ev_r + 1u;
+    }
+    for (i = 0; i < n; i++) {
+        float s = 0.0f, x;
+        int32_t r;
+        nz = nz * 1664525u + 1013904223u;
+        r = (int32_t)nz;
+        x = (float)r * (1.0f / 2147483648.0f);
+        gain_now += (gain - gain_now) * 0.004f;
+        for (k = 0; k < NV; k++) {
+            voice_t *v = &vo_[k];
+            float y;
+            if (v->amp < 0.0004f)
+                continue;
+            v->ph += v->inc;
+            v->inc += (uint32_t)v->slide;
+            if (v->kind == SND_NOISE) {
+                v->lp += (x - v->lp) * (float)(v->inc >> 16) * (1.0f / 16384.0f);
+                y = v->lp * 1.6f;
+            } else {
+                int32_t p = (int32_t)v->ph;
+                y = (float)(p < 0 ? ~p : p) * 9.313e-10f - 1.0f;             /* a triangle */
+                if (v->kind == SND_SINE) y *= 1.5f - 0.5f * y * y;           /* rounded */
+            }
+            s += y * v->amp;
+            v->amp *= v->decay;
+        }
+        /* the fire: a low rush, and pops */
+        fire_lp += (x - fire_lp) * 0.035f;
+        if ((nz >> 7 & 0x3FFFu) == 5u) pop = 0.25f + 0.5f * fm_fabsf(x);
+        pop *= 0.9955f;
+        s += fire * (fire_lp * 0.55f + x * pop * 0.5f);
+        wind_lp += (x - wind_lp) * 0.004f;
+        s += wind_lp * 0.22f;
+        /* the moth's wings */
+        moth_ph += 47.0f / 44100.0f;
+        if (moth_ph >= 1.0f) moth_ph -= 1.0f;
+        s += moth * (moth_ph < 0.3f ? fire_lp * 0.9f : 0.0f);
+        /* crickets: three quick chirps, a rest */
+        amb_t++;
+        if (amb_t >= 44100u) amb_t = 0;
+        if (amb_t < 9000u && amb_t % 3000u < 1500u) {
+            float e = (float)(amb_t % 3000u) * (1.0f / 1500.0f);
+            cr_ph += 4350.0f / 44100.0f;
+            if (cr_ph >= 1.0f) cr_ph -= 1.0f;
+            s += cr * 0.05f * e * (1.0f - e) * 4.0f * fm_sin_turns(cr_ph);
+        }
+        s = fm_clampf(s, -1.0f, 1.0f) * gain_now;
+        lr[2 * i] = lr[2 * i + 1] = (int32_t)s;
+    }
+}
+
+void app_panic(void)
+{
+    ev_r = ev_w;
+    for (int k = 0; k < NV; k++) vo_[k].amp = 0.0f;
+    amb_fire = amb_moth = amb_cricket = 0.0f;
+}
+
+/* ============================================================== the spider === */
+enum { M_WALK, M_AIR, M_ZIP };
+#define NLEG 8
+#define PROBE 0.35f
+typedef struct { v3 at, from, to; float t; } foot_t;     /* t < 1: stepping */
+static struct {
+    v3 p, n, f, vel;                     /* where it stands, away from the surface, ahead */
+    v3 vp, vn, vf;                       /* the same as shown: gliding after */
+    int mode, surf, turning;
+    float air, speed, phase;             /* time off the ground; along f now */
+    v3 silk;                             /* where the thread is fixed */
+    foot_t ft[NLEG];
+    light_t lt;
+    uint32_t steps;                      /* (the simulator's checks) */
+} sp;
+
+static v3 turn_to(v3 v, v3 a, v3 b)      /* v turned as a turns to b (length 1) */
+{
+    v3 w = vcross(a, b), wv = vcross(w, v);
+    float c = vdot(a, b);
+    if (c < -0.98f)
+        return vmul(v, -1.0f);
+    return vadd(vadd(v, wv), vmul(vcross(w, wv), 1.0f / (1.0f + c)));
+}
+static void face(v3 n)                   /* onto another surface */
+{
+    sp.f = turn_to(sp.f, sp.n, n);
+    sp.n = n;
+    sp.f = unit(vmad(sp.f, n, -vdot(sp.f, n)));
+}
+
+static void crawl(float s)               /* s along f (minus: back), over inner and outer corners */
+{
+    v3 dir = s < 0.0f ? vmul(sp.f, -1.0f) : sp.f, o = vmad(sp.p, sp.n, PROBE), q;
+    float d = fm_fabsf(s);
+    hit_t h;
+    if (ray(o, dir, d + 0.12f, &h) && vdot(h.n, dir) < -0.12f) {
+        sp.p = h.p;
+        sp.surf = h.surf;
+        face(h.n);
+        return;
+    }
+    q = vmad(sp.p, dir, d);
+    if (ray(vmad(q, sp.n, PROBE), vmul(sp.n, -1.0f), PROBE + 0.45f, &h)) {
+        sp.p = h.p;
+        sp.surf = h.surf;
+        if (vdot(h.n, sp.n) < 0.9999f) face(h.n);
+        return;
+    }
+    if (ray(vmad(q, sp.n, -0.25f), vmul(dir, -1.0f), d + 0.7f, &h)           /* over the edge */
+        || ray(vmad(q, sp.n, -0.07f), vmul(dir, -1.0f), d + 0.7f, &h)) {     /* (of something thin: the lamp's stem) */
+        sp.p = h.p;
+        sp.surf = h.surf;
+        face(h.n);
+    }
+}
+
+static const float LEG_C[4] = {0.80f, 0.34f, -0.30f, -0.80f}, LEG_S[4] = {0.60f, 0.94f, 0.95f, 0.60f}, LEG_R[4] = {1.62f, 1.42f, 1.32f, 1.5f};
+static v3 right_of(v3 n, v3 f) { return vcross(n, f); }
+
+static v3 rest_foot(int i, float ahead)  /* where leg i wants to stand */
+{
+    int k = i & 3;
+    float side = i < 4 ? 1.0f : -1.0f;
+    v3 r = right_of(sp.n, sp.f), q = vmad(vmad(sp.p, sp.f, LEG_C[k] * LEG_R[k] + ahead), r, side * LEG_S[k] * LEG_R[k]);
+    hit_t h;
+    v3 o = vmad(sp.p, sp.n, 0.5f), d = vsub(vmad(q, sp.n, 0.35f), o);
+    float l = len(d);
+    if (ray(o, vmul(d, 1.0f / l), l, &h))                /* a wall in the way: a foot on it */
+        return h.p;
+    if (ray(vmad(q, sp.n, 0.35f), vmul(sp.n, -1.0f), 1.3f, &h))
+        return h.p;
+    return vmad(vmad(sp.p, vsub(q, sp.p), 0.72f), sp.n, -0.25f);             /* past an edge: hooked over it */
+}
+
+/* two sets of four legs take turns: one set swings forward while the other holds */
+static void legs(float dt)
+{
+    static uint8_t next;                 /* the set whose turn it is */
+    v3 want[NLEG];
+    float err[NLEG], sp_ = fm_fabsf(sp.speed), rate = 9.0f + sp_ * 1.1f, lim = sp_ > 0.3f || sp.turning ? 0.05f : 0.012f, most[2] = {0.0f, 0.0f};
+    int i, busy = 0;
+    if (sp.mode != M_WALK) {             /* in the air: held out, trailing */
+        v3 r = right_of(sp.vn, sp.vf);
+        for (i = 0; i < NLEG; i++) {
+            int k = i & 3;
+            v3 w = vmad(vmad(vmad(sp.vp, sp.vf, LEG_C[k] * 1.25f - 0.25f), r, (i < 4 ? 1.0f : -1.0f) * LEG_S[k] * 1.05f), sp.vn, 0.05f);
+            sp.ft[i].at = lerp(sp.ft[i].at, w, fm_minf(1.0f, dt * 22.0f));
+            sp.ft[i].t = 1.0f;
+        }
+        return;
+    }
+    for (i = 0; i < NLEG; i++) {
+        foot_t *ft = &sp.ft[i];
+        if (ft->t >= 1.0f)
+            continue;
+        ft->t = fm_minf(1.0f, ft->t + dt * rate);
+        ft->at = vmad(lerp(ft->from, ft->to, ft->t), sp.n, 1.3f * ft->t * (1.0f - ft->t));
+        if (ft->t < 1.0f) busy = 1;
+        else if (sp_ > 0.5f) snd(SND_NOISE, 2600.0f + rf() * 1800.0f, 0.03f, 5.0f, 0.0f);
+    }
+    if (busy)
+        return;
+    for (i = 0; i < NLEG; i++) {         /* where they should be; a step lands ahead, for the body is moving on */
+        v3 e;
+        want[i] = rest_foot(i, sp.speed * 1.35f / rate);
+        e = vsub(want[i], sp.ft[i].at);
+        err[i] = vdot(e, e);
+        most[(i ^ (i >> 2)) & 1] = fm_maxf(most[(i ^ (i >> 2)) & 1], err[i]);
+    }
+    if (most[next] < lim) next ^= 1u;
+    if (most[next] < lim)
+        return;
+    for (i = 0; i < NLEG; i++)
+        if (((uint32_t)(i ^ (i >> 2)) & 1u) == next && err[i] > 0.004f) {
+            sp.ft[i].from = sp.ft[i].at;
+            sp.ft[i].to = want[i];
+            sp.ft[i].t = 0.0f;
+            sp.steps++;
+        }
+    next ^= 1u;
+}
+
+/* ================================================================ the moth === */
+enum { FLY, REST, CAUGHT };
+static const struct { float x, y, z; } SPOT[] = {{30, 0.2f, 20}, {13.0f, 7.5f, 9.6f}, {33.9f, 9.6f, 30}, {24, 8.6f, 1.5f}, {8, 0, 23}, {36.5f, 4.7f, 19.6f}, {12, 23.6f, 38}, {38, 23.6f, 38}};
+#define NSPOT ((int)(sizeof SPOT / sizeof SPOT[0]))
+static struct { v3 p, v; int st, spot; float t, scare, flap; } mo;
+
+static void moth_new(int spot) { mo.st = FLY; mo.spot = spot; mo.t = 0.0f; mo.scare = 0.0f; mo.p = v3_(10.0f, 14.0f, 9.0f); mo.v = v3_(0, 0, 0); }
+
+static void moth_step(float dt)
+{
+    v3 g = v3_(SPOT[mo.spot].x, SPOT[mo.spot].y, SPOT[mo.spot].z), d;
+    float dist = len(vsub(mo.p, sp.p));
+    mo.t += dt;
+    mo.flap += dt * (mo.st == FLY ? 9.0f : 0.35f);
+    if (mo.flap > 1.0f) mo.flap -= 1.0f;
+    if (mo.st == FLY) {
+        float dx = g.x - mo.p.x, dz = g.z - mo.p.z, flat = dx * dx + dz * dz, sp2;
+        v3 want;
+        if (flat > 2.5f) g.y = fm_maxf(g.y + 4.0f, 15.0f);                   /* high over the furniture first */
+        if (mo.t < 4.0f) g = v3_(SHADE.x + 2.6f * fm_cosf(mo.t * 2.9f), SHADE.y + 2.4f + 0.7f * fm_sinf(mo.t * 5.0f), SHADE.z + 2.6f * fm_sinf(mo.t * 2.9f));
+        d = vsub(g, mo.p);
+        sp2 = len(d);
+        if (mo.t >= 4.0f && sp2 < 0.35f) {
+            mo.p = g;
+            mo.st = REST;
+            mo.t = mo.scare = 0.0f;
+            return;
+        }
+        want = vmul(d, fm_minf(7.5f, sp2 * 3.0f + 1.0f) / (sp2 + 1e-3f));
+        if (sp2 > 2.0f) {                                /* it never flies straight */
+            want.x += 3.0f * fm_sinf(mo.t * 7.3f);
+            want.y += 2.6f * fm_sinf(mo.t * 9.1f + 1.0f);
+            want.z += 3.0f * fm_cosf(mo.t * 6.1f);
+        }
+        mo.v = lerp(mo.v, want, fm_minf(1.0f, dt * 5.0f));
+        mo.p = vmad(mo.p, mo.v, dt);
+        mo.p.x = fm_clampf(mo.p.x, 0.6f, 51.4f);
+        mo.p.y = fm_clampf(mo.p.y, 0.05f, 26.0f);
+        mo.p.z = fm_clampf(mo.p.z, 0.6f, 39.4f);
+    } else if (mo.st == REST) {
+        if (dist < 4.5f && sp.mode == M_WALK) mo.scare += dt * fm_fabsf(sp.speed) * 0.22f;   /* it feels footsteps */
+        if (mo.t > 14.0f || mo.scare > 1.0f) {
+            mo.st = FLY;
+            mo.t = mo.scare > 1.0f ? 0.0f : 4.0f;
+            mo.v = v3_(0, 6.0f, 0);
+            mo.spot = (mo.spot + 1 + (int)(rnd() % (uint32_t)(NSPOT - 1))) % NSPOT;
+        }
+    }
+}
+
+/* ================================================================ the game === */
+enum { ST_TITLE, ST_PLAY, ST_PAUSE };
+enum { J_MOTH, J_RING, J_MORE };         /* the jobs, in order; the last goes on */
+#define LOST_RING v3_(43.0f, 23.65f, 38.0f)
+static struct {
+    int st, job, caught;
+    uint32_t btn, keys, hit_b, hit_k, last, msg_until, sync_t;
+    float time, tilt, dist;              /* the job's clock; the camera's */
+    v3 cp, cn, cf;                       /* the camera's glide */
+    v3 aim;                              /* where a thread would land */
+    int aim_ok;
+    float turn;                          /* still to turn */
+    float eye_l;
+    float lift;                          /* the camera raised out of a tight spot */
+    float t;                             /* the room's own time */
+    float web_t; v3 web_a, web_b;        /* a thread just shot */
+    char msg[2][28], spoken[60];
+    uint32_t us_draw, us_frame, frame_at;/* smoothed, microseconds */
+    float fire_t;
+} g;
+
+static void put(char *d, uint32_t room, const char *s)
+{
+    uint32_t i = 0;
+    while (d[i]) i++;
+    for (; *s && i + 1u < room; i++) d[i] = *s++;
+    d[i] = 0;
+}
+static char *num(char *d, uint32_t v)
+{
+    char t[10];
+    int n = 0;
+    do t[n++] = (char)('0' + v % 10u); while ((v /= 10u) && n < 9);
+    while (n) *d++ = t[--n];
+    *d = 0;
+    return d;
+}
+
+void app_say(const char *a, const char *b)
+{
+    g.msg[0][0] = g.msg[1][0] = g.spoken[0] = 0;
+    put(g.msg[0], sizeof g.msg[0], a ? a : "");
+    put(g.msg[1], sizeof g.msg[1], b ? b : "");
+    g.msg_until = plat_ms() + 3200u;
+    put(g.spoken, sizeof g.spoken, g.msg[0]);
+    put(g.spoken, sizeof g.spoken, " ");
+    put(g.spoken, sizeof g.spoken, g.msg[1]);
+    if (ann_on()) ann_say(g.spoken, 0, ANN_NOW);
+}
+
+static void job(int j)
+{
+    static const char *const T[3][2] = {{"CATCH THE MOTH", "IT LOVES THE LAMP"}, {"FIND THE LOST RING", "LOOK UP HIGH"}, {"MORE MOTHS!", "THE NIGHT IS YOURS"}};
+    g.job = j;
+    app_say(T[j][0], T[j][1]);
+    if (j != J_RING) moth_new(j == J_MOTH ? 1 : (int)(rnd() % (uint32_t)NSPOT));
+}
+
+static void chime(void)
+{
+    snd(SND_SINE, 523.0f, 0.22f, 260.0f, 0.0f);
+    snd(SND_SINE, 659.0f, 0.18f, 380.0f, 0.0f);
+    snd(SND_SINE, 988.0f, 0.14f, 620.0f, 0.0f);
+}
+
+static void moth_got(void)
+{
+    if (mo.st == CAUGHT || g.st != ST_PLAY || g.job == J_RING)
+        return;
+    mo.st = CAUGHT;
+    g.caught++;
+    chime();
+    if (g.job == J_MOTH) job(J_RING);
+    else { moth_new((int)(rnd() % (uint32_t)NSPOT)); app_say("GOT IT!", "ANOTHER ONE IS OUT"); }
+}
+
+static void place(void)                  /* the spider at its start, on the rug, looking at the desk */
+{
+    int i;
+    sp.p = v3_(27.0f, 0.2f, 24.0f);
+    sp.n = v3_(0, 1, 0);
+    sp.f = unit(v3_(-0.75f, 0, -0.66f));
+    sp.vp = sp.p; sp.vn = sp.n; sp.vf = sp.f;
+    sp.mode = M_WALK;
+    sp.speed = 0.0f;
+    sp.surf = -1;
+    for (i = 0; i < NLEG; i++) {
+        sp.ft[i].at = rest_foot(i, 0.0f);
+        sp.ft[i].t = 1.0f;
+    }
+    g.cp = sp.p; g.cn = sp.n; g.cf = sp.f;
+    g.turn = 0.0f;
+    g.lift = 0.0f;
+    g.eye_l = 4.0f;
+}
+
+static void title(void)
+{
+    g.st = ST_TITLE;
+    g.msg_until = 0;
+    place();
+    moth_new(0);
+    if (ann_on()) ann_say("DOWN UNDER. PRESS PLAY", 0, ANN_NOW);
+}
+
+static void play(void)
+{
+    g.st = ST_PLAY;
+    g.caught = 0;
+    g.time = 0.0f;
+    place();
+    job(J_MOTH);
+    snd(SND_TRI, 196.0f, 0.2f, 180.0f, 0.0f);
+}
+
+/* the walking keys: the four lowest white keys, and the four highest the other way round */
+#define K_WALK (1u << 0 | 1u << 26)
+#define K_BACK (1u << 2 | 1u << 24)
+#define K_JUMP (1u << 4 | 1u << 23)
+#define K_WEB (1u << 6 | 1u << 21)
+#define K_LEFT (1u << 1 | 1u << 22)
+#define K_RIGHT (1u << 3 | 1u << 25)
+
+static void poll(void)                   /* the panel, more than once a frame: a quick press is never missed */
+{
+    uint32_t b = plat_buttons(), k = plat_keys();
+    g.hit_b |= b & ~g.btn;
+    g.hit_k |= k & ~g.keys;
+    g.btn = b;
+    g.keys = k;
+}
+
+static void leap(void)
+{
+    if (sp.mode != M_WALK)
+        return;
+    sp.vel = vadd(vmul(sp.f, 10.0f + fm_maxf(sp.speed, 0.0f) * 0.4f), vmul(sp.n, sp.n.y < -0.5f ? 1.5f : 8.0f));
+    sp.p = vmad(sp.p, sp.n, 0.4f);
+    sp.silk = sp.p;
+    sp.mode = M_AIR;
+    sp.air = 0.0f;
+    snd(SND_NOISE, 1500.0f, 0.2f, 60.0f, 9000.0f);
+}
+
+static void web(void)
+{
+    v3 o = vmad(sp.p, sp.n, 0.5f), d = vsub(mo.p, o);
+    float l = len(d);
+    hit_t h;
+    if (sp.mode == M_ZIP)
+        return;
+    snd(SND_TRI, 900.0f, 0.16f, 70.0f, 5200.0f);
+    snd(SND_NOISE, 5000.0f, 0.12f, 40.0f, 0.0f);
+    if (mo.st != CAUGHT && g.job != J_RING && l < 13.0f && vdot(d, r3.d) > 0.88f * l && !ray(o, vmul(d, 1.0f / l), l - 0.3f, &h)) {
+        g.web_a = o; g.web_b = mo.p; g.web_t = 0.45f;    /* a moth ahead: straight at it */
+        moth_got();
+        return;
+    }
+    if (!g.aim_ok)
+        return;
+    d = vsub(g.aim, o);
+    l = len(d);
+    if (l < 1.2f)
+        return;
+    sp.vel = vmul(d, 27.0f / l);
+    sp.silk = g.aim;
+    sp.p = o;
+    sp.mode = M_ZIP;
+    sp.air = 0.0f;
+}
+
+static void land(const hit_t *h)
+{
+    float s = vdot(sp.n, h->n);
+    v3 v = sp.vel;
+    sp.p = h->p;
+    if (s < -0.98f) {                    /* floor to ceiling or back: still going the same way */
+        sp.n = h->n;
+        sp.f = unit(vmad(sp.f, h->n, -vdot(sp.f, h->n)));
+    } else
+        face(h->n);
+    v = vmad(v, h->n, -vdot(v, h->n));   /* it looks the way it was going, if it was going along */
+    if (vdot(v, v) > 25.0f && s > 0.9f) sp.f = unit(v);
+    sp.surf = h->surf;
+    sp.mode = M_WALK;
+    for (int i = 0; i < NLEG; i++) {
+        sp.ft[i].from = sp.ft[i].at;
+        sp.ft[i].to = rest_foot(i, 0.0f);
+        sp.ft[i].t = 0.3f;
+    }
+    snd(SND_NOISE, 700.0f, 0.3f, 35.0f, 0.0f);
+}
+
+static void input(void)
+{
+    uint32_t b, k;
+    int32_t d;
+    poll();
+    b = g.hit_b; k = g.hit_k;
+    g.hit_b = g.hit_k = 0;
+    if (b >> B_PLAY & 1u) {
+        if (g.st == ST_TITLE) play();
+        else { g.st = g.st == ST_PLAY ? ST_PAUSE : ST_PLAY; app_say(g.st == ST_PAUSE ? "PAUSED" : "", ""); }
+    }
+    if ((b >> B_HOME & 1u) && g.st != ST_TITLE) {
+        if (set_dirty && plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) set_dirty = 0;
+        title();
+    }
+    d = plat_enc(EN_SELECT);
+    if (d) g.turn = fm_clampf(g.turn + (float)d * 0.21f, -3.2f, 3.2f);       /* 30 clicks a full turn */
+    d = plat_enc(EN_K1);
+    if (d) g.tilt = fm_clampf(g.tilt + (float)d * 0.06f, -0.35f, 1.15f);
+    d = plat_enc(EN_K2);
+    if (d) g.dist = fm_clampf(g.dist - (float)d * 0.4f, 3.2f, 10.0f);
+    d = plat_enc(EN_K3);
+    if (d) { set.numbers = d > 0; set_dirty = 1; }
+    d = plat_enc(EN_K4);
+    if (d) { set.fast = d > 0; set_dirty = 1; app_say("DETAIL", set.fast ? "FAST" : "FINE"); }
+    (void)plat_enc(EN_ALGO);
+    (void)plat_enc(EN_PRESET);
+    if (g.st == ST_PLAY) {
+        if (k & K_JUMP) leap();
+        if (k & K_WEB) web();
+    }
+}
+void app_input_only(void) { poll(); }
+
+static void spider_step(float dt)
+{
+    float want = 0.0f, a, left;
+    hit_t h;
+    int i;
+    if (g.st == ST_PLAY) {
+        if (g.keys & K_WALK) want = 7.5f;
+        else if (g.keys & K_BACK) want = -4.5f;
+        if (g.keys & K_LEFT) g.turn -= 2.6f * dt;
+        if (g.keys & K_RIGHT) g.turn += 2.6f * dt;
+    }
+    a = g.turn * fm_minf(1.0f, dt * 14.0f);
+    g.turn -= a;
+    sp.f = unit(vadd(vmul(sp.f, fm_cosf(a)), vmul(right_of(sp.n, sp.f), fm_sinf(a))));
+    sp.speed += (want - sp.speed) * fm_minf(1.0f, dt * 11.0f);
+    if (sp.mode == M_WALK) {
+        left = sp.speed * dt;
+        for (i = 0; i < 12 && fm_fabsf(left) > 1e-4f; i++) {                 /* short steps: no corner is jumped */
+            float s = fm_clampf(left, -0.16f, 0.16f);
+            crawl(s);
+            left -= s;
+        }
+    } else {
+        float l;
+        v3 d;
+        sp.air += dt;
+        if (sp.mode == M_AIR) sp.vel.y -= 21.0f * dt;
+        d = vmul(sp.vel, dt);
+        l = len(d);
+        if (l > 1e-5f && ray(sp.p, vmul(d, 1.0f / l), l + 0.1f, &h)) land(&h);
+        else sp.p = vadd(sp.p, d);
+        if (sp.mode == M_ZIP && sp.air > 3.0f) sp.mode = M_AIR;
+        if (sp.p.y < -1.0f || sp.p.y > 29.0f || sp.p.x < -1.0f || sp.p.x > 53.0f || sp.p.z < -1.0f || sp.p.z > 41.0f) place();   /* (never yet) */
+    }
+    a = fm_minf(1.0f, dt * (sp.mode == M_WALK ? 17.0f : 40.0f));
+    sp.vp = lerp(sp.vp, sp.p, a);
+    a = fm_minf(1.0f, dt * 13.0f);
+    sp.vn = unit(vadd(lerp(sp.vn, sp.n, a), vmul(sp.f, vdot(sp.vn, sp.n) < -0.9f ? 0.1f : 0.0f)));
+    sp.vf = lerp(sp.vf, sp.f, a);
+    sp.vf = unit(vmad(sp.vf, sp.vn, -vdot(sp.vf, sp.vn)));
+    sp.turning = g.turn > 0.02f || g.turn < -0.02f;
+    legs(dt);
+    if (mo.st != CAUGHT && g.job != J_RING && g.st == ST_PLAY) {
+        float r = sp.mode == M_WALK ? 1.0f : 1.7f;
+        v3 e = vsub(mo.p, sp.p);
+        if (vdot(e, e) < r * r) moth_got();
+    }
+    if (g.job == J_RING && g.st == ST_PLAY && len(vsub(LOST_RING, sp.p)) < 1.5f) {
+        uint32_t t = (uint32_t)(g.time * 10.0f);
+        char b[28] = "TIME ", *e = num(b + 5, t / 10u);
+        *e++ = '.';
+        num(e, t % 10u);
+        chime();
+        if (!set.best || t < set.best) { set.best = t; set_dirty = 1; put(b, sizeof b, " BEST!"); }
+        job(J_MORE);
+        app_say("THE RING! WELL DONE", b);
+    }
+}
+
+/* ============================================================ light on it === */
+static void light_on(v3 p, int surf, light_t *l, float k)
+{
+    v3 dl = vsub(SHADE, p), df = vsub(v3_(47.5f, 3.6f, 20.0f), p), dw = vsub(v3_(24.0f, 16.5f, 0.5f), p);
+    float wl = 20.0f / (vdot(dl, dl) + 2.0f), wf = 60.0f / (vdot(df, df) + 2.0f), w = 0, c = 0;
+    l->wd = unit(vadd(vmul(unit(dl), wl), vmul(unit(df), wf)));
+    l->cd = unit(dw);
+    if (surf >= 0 && surf < NSURF && surf_quad[surf] >= 0) {                 /* as bright as what it stands on */
+        const face_t *q = &quads[surf_quad[surf]];
+        float a[3], s, t;
+        int i, j;
+        uint32_t x;
+        a[0] = p.x; a[1] = p.y; a[2] = p.z;
+        s = fm_clampf((a[q->au] - q->o[q->au]) / q->a, 0.0f, 1.0f);
+        t = fm_clampf((a[q->av] - q->o[q->av]) / q->b, 0.0f, 1.0f);
+        i = (int)(s * (float)(q->lw - 1) + 0.5f);
+        j = (int)(t * (float)(q->lh - 1) + 0.5f);
+        x = lightmap[q->lm + j * q->lw + i];
+        w = (float)(x >> 8);
+        c = (float)(x & 255u);
+    } else {
+        w = fm_minf(240.0f, 240.0f * fm_sqrtf(wl + wf));
+        c = 60.0f;
+    }
+    l->w += (fm_clampf(w * 1.12f + 26.0f, 0.0f, 240.0f) - l->w) * k;
+    l->c += (fm_clampf(c * 1.1f + 22.0f, 0.0f, 224.0f) - l->c) * k;
+}
+
+/* ================================================================ drawing === */
+static const uint8_t *skin(int i) { return SKINS[i]; }
+
+static v3 shade_dir;                     /* towards the light the shadow comes from, kept off the horizon */
+static v3 cast(v3 q) { return vmad(q, shade_dir, -vdot(vsub(q, sp.p), sp.n) / vdot(shade_dir, sp.n)); }
+static void cast_limb(v3 a, v3 b, float w)
+{
+    v3 p[4], s;
+    a = cast(a);
+    b = cast(b);
+    s = vcross(sp.n, vsub(b, a));
+    s = vmul(s, w * fm_rsqrtf(vdot(s, s) + 1e-9f));
+    p[0] = vadd(a, s); p[1] = vadd(b, s); p[2] = vsub(b, s); p[3] = vsub(a, s);
+    r3_shadow(p, 4);
+}
+static void cast_blob(v3 c, v3 a, v3 b)
+{
+    static const float C8[8] = {1, 0.707f, 0, -0.707f, -1, -0.707f, 0, 0.707f}, S8[8] = {0, 0.707f, 1, 0.707f, 0, -0.707f, -1, -0.707f};
+    v3 p[8];
+    c = cast(c);
+    for (int i = 0; i < 8; i++) p[i] = vadd(c, vadd(vmul(a, C8[i]), vmul(b, S8[i])));
+    r3_shadow(p, 8);
+}
+
+static void limb(v3 a, v3 b, float r, const uint8_t *t, const light_t *l)
+{
+    v3 d = vmul(vsub(b, a), 0.5f), m = vadd(a, d), s = vcross(d, sp.vn), u;
+    float ls = vdot(s, s);
+    if (ls < 1e-7f) s = vcross(d, sp.vf);
+    s = vmul(s, r * fm_rsqrtf(vdot(s, s) + 1e-12f));
+    u = vcross(d, s);
+    u = vmul(u, r * fm_rsqrtf(vdot(u, u) + 1e-12f));
+    r3_ellipsoid(m, s, u, vmul(d, 1.08f), t, 0, l);
+}
+
+static void draw_spider(void)
+{
+    v3 n = sp.vn, f = sp.vf, r = right_of(n, f), b, hip[NLEG], kn[NLEG], an[NLEG];
+    float bob = fm_sinf(g.t * 2.1f) * 0.015f, h = sp.mode == M_WALK ? 0.46f + bob : 0.4f;
+    int i;
+    light_t eye = sp.lt;
+    b = vmad(sp.vp, n, h);
+    for (i = 0; i < NLEG; i++) {
+        int k = i & 3;
+        float side = i < 4 ? 1.0f : -1.0f;
+        v3 at = sp.ft[i].at, d;
+        hip[i] = vmad(vmad(b, f, 0.42f - 0.15f * (float)k), r, side * 0.2f);
+        d = vsub(at, hip[i]);
+        kn[i] = vmad(vmad(hip[i], d, 0.36f), n, 0.42f);
+        an[i] = vmad(vmad(hip[i], d, 0.78f), n, 0.2f);
+        limb(hip[i], kn[i], 0.088f, skin(S_LEG), &sp.lt);
+        limb(kn[i], an[i], 0.068f, skin(S_LEG), &sp.lt);
+        limb(an[i], at, 0.042f, skin(S_LEG), &sp.lt);
+    }
+    r3_ellipsoid(vmad(vmad(b, f, -0.55f), n, 0.08f), vmul(r, 0.43f), vmul(n, 0.32f), vmul(f, 0.62f), skin(S_ABDOMEN), 0, &sp.lt);
+    r3_ellipsoid(vmad(b, f, 0.25f), vmul(r, 0.31f), vmul(n, 0.2f), vmul(f, 0.36f), skin(S_FUR), 0, &sp.lt);
+    for (i = 0; i < 2; i++) {            /* palps and fangs */
+        float s = i ? 1.0f : -1.0f;
+        v3 a = vmad(vmad(b, f, 0.52f), r, s * 0.1f), c = vmad(vmad(vmad(b, f, 0.86f), r, s * (0.17f + 0.02f * fm_sinf(g.t * 5.0f + s))), n, -0.1f);
+        limb(a, c, 0.05f, skin(S_LEG), &sp.lt);
+        limb(vmad(vmad(b, f, 0.5f), r, s * 0.07f), vmad(vmad(vmad(b, f, 0.66f), r, s * 0.06f), n, -0.17f), 0.065f, skin(S_FUR), &sp.lt);
+    }
+    eye.bright = 1;
+    for (i = 0; i < 8; i++) {            /* two rows of four */
+        float x = (float)((i & 3) * 2 - 3) * 0.052f, up = i < 4 ? 0.12f : 0.06f, z = 0.5f - (i < 4 ? 0.05f : 0.0f) - x * x * 2.0f;
+        v3 e = vmad(vmad(vmad(b, f, z + 0.04f), r, x), n, up);
+        r3_ellipsoid(e, vmul(r, 0.024f), vmul(n, 0.024f), vmul(f, 0.024f), skin(S_FLAME), 0, &eye);
+    }
+    if (sp.mode != M_WALK)
+        return;
+    {                                    /* its shadow, thrown by the nearer light */
+        v3 l = sp.lt.w > sp.lt.c * 0.8f ? sp.lt.wd : sp.lt.cd;
+        float up = vdot(l, sp.n);
+        shade_dir = up < 0.5f ? unit(vadd(vmad(l, sp.n, -up), vmul(sp.n, 0.62f))) : l;
+        if (up < -0.1f) shade_dir = sp.n;
+        cast_blob(vmad(b, f, -0.55f), vmul(r, 0.42f), vmul(f, 0.6f));
+        cast_blob(vmad(b, f, 0.25f), vmul(r, 0.3f), vmul(f, 0.36f));
+        for (i = 0; i < NLEG; i++) {
+            cast_limb(hip[i], kn[i], 0.07f);
+            cast_limb(kn[i], an[i], 0.055f);
+            cast_limb(an[i], sp.ft[i].at, 0.035f);
+        }
+    }
+}
+
+static void draw_moth(void)
+{
+    v3 n = v3_(0, 1, 0), f, r;
+    light_t l;
+    float a;
+    int i;
+    if (mo.st == CAUGHT || g.job == J_RING)
+        return;
+    f = mo.st == FLY ? unit(v3_(mo.v.x + 0.01f, 0.0f, mo.v.z)) : v3_(0.6f, 0, 0.8f);
+    r = right_of(n, f);
+    l.w = l.c = 0.0f;
+    l.bright = 0;
+    light_on(mo.p, -1, &l, 1.0f);
+    a = mo.st == FLY ? fm_sinf(mo.flap * 6.2831853f) * 0.85f : 0.12f + 0.06f * fm_sinf(mo.flap * 6.2831853f);
+    r3_ellipsoid(vmad(mo.p, n, 0.14f), vmul(r, 0.11f), vmul(n, 0.11f), vmul(f, 0.4f), skin(S_FUR), 0, &l);
+    for (i = 0; i < 2; i++) {
+        float s = i ? 1.0f : -1.0f, c = fm_cosf(a), sn = fm_sinf(a);
+        v3 out = vadd(vmul(r, s * c), vmul(n, sn)), up = vadd(vmul(r, -s * sn), vmul(n, c)), at = vmad(vmad(mo.p, n, 0.18f), out, 0.42f);
+        r3_ellipsoid(vmad(at, f, 0.1f), vmul(out, 0.46f), vmul(up, 0.03f), vmul(f, 0.3f), skin(S_WING), 0, &l);
+        r3_ellipsoid(vmad(vmad(mo.p, n, 0.16f), vadd(out, vmul(f, -0.8f)), 0.3f), vmul(out, 0.28f), vmul(up, 0.025f), vmul(f, 0.24f), skin(S_WING), 0, &l);
+    }
+}
+
+static void draw_ring(void)
+{
+    light_t l;
+    int i;
+    if (g.job != J_RING)
+        return;
+    l.w = 215.0f; l.c = 120.0f; l.bright = 0;
+    l.wd = unit(v3_(0.2f, 0.8f, -0.5f)); l.cd = l.wd;
+    for (i = 0; i < 14; i++) {
+        float a = (float)i * 0.44880f, c = fm_cosf(a), s = fm_sinf(a);
+        r3_ellipsoid(vadd(LOST_RING, v3_(0.42f * c, 0.5f + 0.42f * s, 0.0f)), v3_(-0.11f * s, 0.11f * c, 0), v3_(0, 0, 0.075f), v3_(0.075f * c, 0.075f * s, 0), skin(S_GOLD), 0, &l);
+    }
+    r3_ellipsoid(vadd(LOST_RING, v3_(0, 1.05f, 0)), v3_(0.14f, 0, 0), v3_(0, 0.14f, 0), v3_(0, 0, 0.14f), skin(S_GLOBE), 1, &l);
+    r3_glow(vadd(LOST_RING, v3_(0, 0.7f, 0)), 1.6f + 0.4f * fm_sinf(g.t * 3.0f), ADD(80, 64, 24));
+}
+
+static void draw_things(void)            /* the room's round things and its little lights */
+{
+    light_t l;
+    float sw_ = fm_sinf(g.t * 3.1416f) * 0.55f;
+    static const v3 HUB = {2.9f, 25.2f, 2.9f};
+    static const v3 SPOKE[9] = {{0, 27.6f, 5.4f}, {0, 24.4f, 6.4f}, {0, 21.4f, 3.6f}, {0.3f, 20.6f, 0}, {3.6f, 21.2f, 0}, {6.6f, 24.2f, 0}, {5.6f, 28, 0.6f}, {5.0f, 28, 4.0f}, {2.0f, 28, 6.0f}};
+    int i, k;
+    l.bright = 0;
+    l.w = 150.0f; l.c = 70.0f;
+    l.wd = unit(vsub(SHADE, GLOBE)); l.cd = unit(v3_(0.5f, 0.5f, -0.7f));
+    {
+        float a = g.t * 0.1f, c = fm_cosf(a) * GLOBE_R, s = fm_sinf(a) * GLOBE_R;   /* the globe turns, just */
+        r3_ellipsoid(GLOBE, v3_(c, 0.2f * s, s), v3_(0, GLOBE_R, 0), v3_(-s, 0, c), skin(S_GLOBE), 1, &l);
+    }
+    l.w = 130.0f; l.c = 40.0f; l.wd = unit(v3_(0.3f, 0.3f, -1)); l.cd = l.wd;
+    r3_ellipsoid(v3_(25, 17, 36.35f), v3_(1.9f, 0, 0), v3_(0, 0, 0.12f), v3_(0, 1.9f, 0), skin(S_GOLD), 0, &l);
+    r3_line(v3_(25, 17, 36.1f), v3_(25.7f, 18.0f, 36.1f), ADD(90, 90, 90));
+    r3_line(v3_(25, 17, 36.1f), v3_(24.6f, 18.5f, 36.1f), ADD(90, 90, 90));
+    r3_ellipsoid(v3_(25 + sw_, 5.6f, 37.05f), v3_(0.75f, 0, 0), v3_(0, 0, 0.1f), v3_(0, 0.75f, 0), skin(S_GOLD), 0, &l);
+    r3_line(v3_(25, 13.5f, 37.0f), v3_(25 + sw_, 6.0f, 37.0f), ADD(80, 60, 20));
+    r3_ellipsoid(v3_(0.75f, 9.4f, 24.1f), v3_(0.42f, 0, 0), v3_(0, 0.42f, 0), v3_(0, 0, 0.42f), skin(S_GOLD), 0, &l);
+    l.bright = 1;
+    r3_ellipsoid(SHADE, v3_(SHADE_R, 0, 0), v3_(0, SHADE_R * 0.86f, 0), v3_(0, 0, SHADE_R), skin(S_SHADE), 1, &l);
+    {
+        float fl = 0.03f * fm_sinf(g.t * 11.0f) + 0.02f * fm_sinf(g.t * 17.3f);
+        r3_ellipsoid(v3_(38.2f + fl, 6.12f, 20.8f), v3_(0.1f, 0, 0), v3_(0, 0, 0.1f), v3_(fl, 0.3f, 0), skin(S_FLAME), 0, &l);
+    }
+    /* an old web in the corner over the desk */
+    if (r3.pos.x < 34.0f && r3.pos.z < 34.0f)
+        for (i = 0; i < 9; i++) {
+            v3 a = SPOKE[i], b = SPOKE[i == 8 ? 0 : i + 1];
+            r3_line(HUB, a, ADD(56, 60, 72));
+            for (k = 1; k < 6; k++) {
+                float t = (float)k * 0.165f;
+                r3_line(lerp(HUB, a, t), lerp(HUB, b, t), ADD(40, 44, 56));
+            }
+        }
+}
+
+static void draw_glows(void)
+{
+    int i;
+    r3_glow(v3_(SHADE.x, SHADE.y, SHADE.z), 4.6f, ADD(80, 52, 24));
+    r3_glow(v3_(48.6f, 3.4f, 20.0f), 7.0f, ADD(72, 36, 12));
+    r3_glow(v3_(38.2f, 6.1f, 20.8f), 1.5f, ADD(80, 52, 20));
+    for (i = 0; i < 70; i++) {           /* dust, turning in the moonlight */
+        uint32_t h = (uint32_t)i * 2654435761u;
+        float a = (float)(h >> 24) * (1.0f / 256.0f), b = (float)(h >> 16 & 255u) * (1.0f / 256.0f), t = g.t * 0.02f + (float)(h >> 8 & 255u) * (1.0f / 256.0f);
+        v3 p;
+        t -= fm_floorf(t);
+        p = v3_(18.4f + 11.2f * a + t * 5.4f, 9.2f + 14.6f * b - t * 12.0f, 0.6f + t * 17.4f);
+        p.x += 0.4f * fm_sinf(g.t * 0.7f + a * 20.0f);
+        p.y += 0.4f * fm_sinf(g.t * 0.5f + b * 20.0f);
+        if (p.y > 0.2f) r3_dot(p, i & 1 ? ADD(56, 72, 112) : ADD(32, 44, 80));
+    }
+}
+
+static void fire_step(void)              /* flames climbing: each point the one below it, cooler, and a step aside */
+{
+    uint8_t *t = textures + (uint32_t)T_FIRE * TEX_BYTES;
+    int x, y;
+    for (x = 0; x < 64; x++) {
+        int e = x < 32 ? x : 63 - x;
+        heat[63 * 64 + x] = (uint8_t)(e < 5 ? 0 : 170u + (rnd() & 63u) + (e > 14 ? 20u : 0u));
+    }
+    for (y = 0; y < 63; y++) {
+        uint32_t r = rnd();
+        for (x = 0; x < 64; x++) {
+            int s;
+            r = r * 1664525u + 1013904223u;
+            s = heat[(y + 1) * 64 + ((x + (int)(r >> 30) - 1 + (int)(r >> 29 & 1u) - 1) & 63)] - (int)((r >> 20 & 7u) * (x < 16 || x > 47 ? 5u : 3u) >> 2);
+            heat[y * 64 + x] = (uint8_t)(s < 0 ? 0 : s);
+        }
+    }
+    for (y = 0; y < 4096; y++) {
+        uint32_t h = heat[y];
+        t[y] = (uint8_t)(h < 92u ? 255u : 5u * 8u + (h >= 204u ? 7u : 3u + (h - 92u) / 28u));
+    }
+    for (y = 0; y < 32; y++) for (x = 0; x < 32; x++) t[4096 + y * 32 + x] = t[y * 128 + x * 2];
+    for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) t[5120 + y * 16 + x] = t[y * 256 + x * 4];
+}
+
+/* ================================================================= camera === */
+/* from u, over the spider's back, out to where the camera would like to be: how far before something is in the way */
+static float view_room(v3 u, float tilt, v3 *dir)
+{
+    v3 eye = vmad(vmad(g.cp, g.cf, -g.dist * fm_cosf(tilt)), g.cn, 0.9f + g.dist * fm_sinf(tilt)), d;
+    float l;
+    hit_t h;
+    eye = v3_(fm_clampf(eye.x, 0.35f, 51.65f), fm_clampf(eye.y, 0.35f, 27.65f), fm_clampf(eye.z, 0.35f, 39.65f));
+    d = vsub(eye, u);
+    l = len(d);
+    d = vmul(d, 1.0f / (l + 1e-6f));
+    if (ray(u, d, l + 0.3f, &h)) l = fm_maxf(h.t - 0.3f, 0.5f);
+    *dir = d;
+    return l;
+}
+
+static void camera(float dt)
+{
+    v3 u, at, d;
+    float k, l;
+    hit_t h;
+    if (g.st == ST_TITLE) {              /* the title: a slow look round the room */
+        float a = g.t * 0.09f + 2.6f;
+        r3.pos = v3_(26.0f + 15.0f * fm_cosf(a), 9.5f + 3.0f * fm_sinf(g.t * 0.13f), 20.0f + 9.0f * fm_sinf(a));
+        at = v3_(26.0f - 12.0f * fm_cosf(a), 8.0f, 20.0f - 12.0f * fm_sinf(a));
+        u = v3_(0, 1, 0);
+        r3.d = unit(vsub(at, r3.pos));
+    } else {
+        k = fm_minf(1.0f, dt * 6.5f);
+        g.cn = lerp(g.cn, sp.n, k);
+        if (vdot(g.cn, g.cn) < 0.04f) g.cn = vmad(g.cn, sp.f, 0.3f);
+        g.cn = unit(g.cn);
+        g.cf = lerp(g.cf, sp.f, fm_minf(1.0f, dt * 8.0f));
+        g.cf = vmad(g.cf, g.cn, -vdot(g.cf, g.cn));
+        if (vdot(g.cf, g.cf) < 0.01f) g.cf = vmad(right_of(g.cn, sp.f), g.cn, 0.01f);
+        g.cf = unit(g.cf);
+        g.cp = lerp(g.cp, sp.vp, fm_minf(1.0f, dt * 14.0f));
+        at = vmad(vmad(g.cp, g.cn, 1.0f), g.cf, 1.3f);
+        u = vmad(g.cp, g.cn, 0.9f);
+        l = view_room(u, g.tilt + g.lift, &d);
+        if (l < 2.6f) g.lift = fm_minf(g.lift + dt * 3.0f, 1.3f - g.tilt);   /* cramped: look from higher up */
+        else if (g.lift > 0.0f) {
+            v3 e;
+            if (view_room(u, g.tilt + g.lift - 0.2f, &e) > 3.2f) g.lift = fm_maxf(g.lift - dt * 1.5f, 0.0f);
+        }
+        l = view_room(u, g.tilt + g.lift, &d);
+        g.eye_l = l < g.eye_l ? l : fm_minf(l, g.eye_l + dt * 7.0f);         /* in at once, out gently */
+        l = g.eye_l;
+        r3.pos = vmad(u, d, l);
+        u = g.cn;
+        r3.d = unit(vsub(at, r3.pos));
+    }
+    r3.r = unit(vcross(u, r3.d));
+    r3.u = vcross(r3.d, r3.r);
+    /* where the thread goes: under the mark, a little over the middle */
+    g.aim_ok = 0;
+    if (g.st == ST_PLAY && ray(r3.pos, unit(vmad(r3.d, r3.u, 0.34f)), 60.0f, &h)) {
+        v3 o = vmad(sp.p, sp.n, 0.5f), e = vsub(h.p, o);
+        l = len(e);
+        if (l > 1.2f) {
+            ray(o, vmul(e, 1.0f / l), l + 0.5f, &h);
+            g.aim = h.p;
+            g.aim_ok = 1;
+        }
+    }
+}
+
+/* =================================================================== words === */
+static int32_t words(int32_t x, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text(x + 1, y + 1, f, s, C_BLACK);
+    return cv_text(x, y, f, s, c);
+}
+static void mid(int32_t y, const felucca_font_t *f, const char *s, uint16_t c) { words(120 - text_w(f, s) / 2, y, f, s, c); }
+static void dim_rows(int y0, int y1)     /* the picture darker behind words */
+{
+    uint32_t *p = (uint32_t *)(void *)(cv_px + y0 * SCR), *e = (uint32_t *)(void *)(cv_px + y1 * SCR);
+    for (; p < e; p++) *p = (*p >> 1) & 0xEF7BEF7Bu;     /* (byte-swapped 565, halved) */
+}
+
+static void big_name(int32_t y)          /* the name at twice the big face, in lamplight */
+{
+    static const char *const N[2] = {"DOWN", "UNDER"};
+    for (int k = 0; k < 2; k++) {
+        int32_t x = 120 - text_w(&FONT_L, N[k]);
+        for (const char *s = N[k]; *s; s++) {
+            uint32_t gi = glyph(&FONT_L, (uint8_t)*s), w = FONT_L.bw[gi], bpr = (w + 1u) / 2u;
+            const uint8_t *gd = FONT_L.data + FONT_L.off[gi];
+            for (uint32_t gy = 0; gy < FONT_L.h; gy++)
+                for (uint32_t gx = 0; gx < w; gx++) {
+                    uint32_t a = gd[gy * bpr + gx / 2u] >> (gx & 1u ? 0 : 4) & 15u;
+                    int32_t px = x + 2 * ((int32_t)gx - FONT_L.pad), py = y + k * 50 + 2 * (int32_t)gy;
+                    if (a < 5u) continue;
+                    cv_rect(px + 2, py + 2, 2, 2, C_BLACK);
+                    cv_rect(px, py, 2, 2, RGB(255, (uint32_t)(222 - (int32_t)gy * 3), (uint32_t)(150 - (int32_t)gy * 4)));
+                }
+            x += 2 * FONT_L.adv[gi];
+        }
+    }
+}
+
+static void marker(v3 p, uint16_t c)     /* the job, on the screen or at its edge */
+{
+    float x, y;
+    int front = r3_project(p, &x, &y);
+    if (!front) {
+        float m = fm_maxf(fm_fabsf(x), fm_fabsf(y)) + 1e-6f;
+        x = 119.5f + x / m * 200.0f;
+        y = 119.5f - y / m * 200.0f;
+    }
+    if (front && x > 14.0f && x < 226.0f && y > 34.0f && y < 214.0f) {       /* seen: a small bracket over it */
+        cv_rect((int32_t)x - 4, (int32_t)y - 15, 9, 2, c);
+        cv_rect((int32_t)x - 2, (int32_t)y - 13, 5, 2, c);
+        cv_rect((int32_t)x, (int32_t)y - 11, 1, 2, c);
+    } else {
+        int32_t xi = (int32_t)fm_clampf(x, 10.0f, 229.0f), yi = (int32_t)fm_clampf(y, 34.0f, 214.0f);
+        cv_rect(xi - 5, yi - 5, 11, 11, C_BLACK);
+        cv_rect(xi - 3, yi - 3, 7, 7, c);
+    }
+}
+
+static void hud(void)
+{
+    static const char *const JOB[3] = {"CATCH THE MOTH", "FIND THE LOST RING", "MORE MOTHS"};
+    uint32_t now = plat_ms();
+    char b[32];
+    if (g.st == ST_TITLE) {
+        big_name(16);
+        dim_rows(158, 222);
+        mid(162, &FONT_M, "PRESS PLAY", C_WHITE);
+        mid(188, &FONT_XS, "SELECT TURNS   KEYS: WALK BACK JUMP WEB", RGB(214, 206, 190));
+        b[0] = 0;
+        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); }
+        else put(b, sizeof b, "THE LIBRARY");
+        mid(204, &FONT_XS, b, RGB(255, 190, 100));
+    } else {
+        if (g.job != J_RING && mo.st != CAUGHT) marker(vmad(mo.p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
+        else if (g.job == J_RING && len(vsub(LOST_RING, sp.p)) < 16.0f) marker(vmad(LOST_RING, v3_(0, 1, 0), 1.0f), RGB(255, 214, 120));
+        if (g.aim_ok && sp.mode == M_WALK) {             /* the thread's mark */
+            float x, y;
+            if (r3_project(g.aim, &x, &y) && x > 4 && y > 4 && x < 236 && y < 236) {
+                int32_t xi = (int32_t)x, yi = (int32_t)y;
+                uint16_t c = RGB(210, 226, 255);
+                cv_rect(xi - 4, yi, 3, 1, c); cv_rect(xi + 2, yi, 3, 1, c); cv_rect(xi, yi - 4, 1, 3, c); cv_rect(xi, yi + 2, 1, 3, c);
+            }
+        }
+        words(8, 5, &FONT_XS, JOB[g.job], RGB(255, 226, 170));
+        if (g.job == J_MORE) { num(b, (uint32_t)g.caught); words(232 - text_w(&FONT_B, b), 5, &FONT_B, b, C_WHITE); }
+        if (now < g.msg_until && g.msg[0][0]) {
+            dim_rows(24, 72);
+            mid(27, &FONT_M, g.msg[0], C_WHITE);
+            mid(52, &FONT_S, g.msg[1], RGB(255, 200, 120));
+        }
+        if (g.st == ST_PAUSE) { dim_rows(100, 140); mid(108, &FONT_M, "PAUSED", C_WHITE); }
+    }
+#ifndef PLAT_HOST
+    if (set.numbers) {                   /* what this FM-1 manages: pictures a second, and ms to draw one */
+        uint32_t fps = g.us_frame ? 10000000u / g.us_frame : 0u;
+        char *e = num(b, fps / 10u);
+        *e++ = '.'; e = num(e, fps % 10u); *e = 0;
+        put(b, sizeof b, " FPS  DRAW ");
+        e = b; while (*e) e++;
+        num(e, g.us_draw / 1000u);
+        put(b, sizeof b, set.fast ? " MS  FAST" : " MS  FINE");
+        dim_rows(222, 240);
+        words(8, 223, &FONT_XS, b, RGB(170, 255, 190));
+    }
+#endif
+}
+
+/* =================================================================== frame === */
+#ifdef PLAT_HOST
+static int host_stray, host_stuck, host_still, host_n, host_sum;
+static uint32_t host_kpx;
+static v3 host_was;
+#endif
+
+static void scene(void)
+{
+    r3.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
+    r3_quads(quads, nquads);
+    poll();
+    draw_things();
+    if (g.st != ST_TITLE || 1) draw_spider();
+    draw_moth();
+    draw_ring();
+    if (sp.mode != M_WALK) r3_line(vmad(sp.vp, sp.vf, -0.6f), sp.silk, ADD(120, 130, 150));
+    if (g.web_t > 0.0f) r3_line(g.web_a, g.web_b, ADD(140, 150, 170));
+    draw_glows();
+    if (r3.fast)
+        for (int y = 0; y < SCR; y += 2) {
+            const uint32_t *a = (const uint32_t *)(const void *)(cv_px + y * SCR);
+            uint32_t *b = (uint32_t *)(void *)(cv_px + (y + 1) * SCR);
+            for (int x = 0; x < SCR / 2; x++) b[x] = a[x];
+        }
+}
+
+void app_frame(void)
+{
+    uint32_t now = plat_ticks24(), t0, us;
+    float dt;
+    us = (now - g.frame_at) / PLAT_TICKS_PER_US;
+    g.frame_at = now;
+    dt = fm_clampf((float)us * 1e-6f, 0.004f, 0.06f);
+#ifdef PLAT_HOST
+    dt = 0.032f;                        /* the simulator's frames are all alike */
+    if (plat_ms() - g.last < 31u) return;
+    g.last = plat_ms();
+#endif
+    if (us < 1000000u) g.us_frame = g.us_frame ? g.us_frame + ((int32_t)(us - g.us_frame) >> 4) : us;
+    input();
+    r3.fast = set.fast;
+    if (g.st != ST_PAUSE) {
+        g.t += dt;
+        if (g.t > 4000.0f) g.t = 0.0f;
+        if (g.st == ST_PLAY && g.job != J_MORE) g.time += dt;
+        spider_step(dt);
+        moth_step(dt);
+        if (g.web_t > 0.0f) g.web_t -= dt;
+        light_on(sp.p, sp.surf, &sp.lt, fm_minf(1.0f, dt * 7.0f));
+#ifdef PLAT_HOST
+        if (sp.mode == M_WALK) {
+            hit_t h;
+            static int bad_run;
+            int ok = ray(vmad(sp.p, sp.n, PROBE), vmul(sp.n, -1.0f), PROBE + 0.03f, &h) && fm_fabsf(vdot(sp.f, sp.n)) < 0.01f && fm_fabsf(vdot(sp.f, sp.f) - 1.0f) < 0.01f;
+            bad_run = ok ? 0 : bad_run + 1;
+            if (bad_run == 3) { host_stray++; printf("  stray at %.2f %.2f %.2f n %.0f %.0f %.0f\n", sp.p.x, sp.p.y, sp.p.z, sp.n.x, sp.n.y, sp.n.z); }
+            v3 dd = vsub(sp.p, host_was);
+            if ((g.keys & K_WALK) && vdot(dd, dd) < 0.0004f) { if (++host_still == 25) { host_stuck++; printf("  stuck at %.2f %.2f %.2f n %.1f %.1f %.1f f %.2f %.2f %.2f\n", sp.p.x, sp.p.y, sp.p.z, sp.n.x, sp.n.y, sp.n.z, sp.f.x, sp.f.y, sp.f.z); } } else host_still = 0;
+            host_was = sp.p;
+        }
+        host_kpx = r3.pixels / 1000u > host_kpx ? r3.pixels / 1000u : host_kpx;
+        host_sum += r3.pixels / 1000u; host_n++;
+#endif
+        g.fire_t += dt;
+        if (g.fire_t > 0.055f) { g.fire_t = 0.0f; fire_step(); }
+        {                                /* what is near is what is heard */
+            v3 a = vsub(sp.p, v3_(48.0f, 3.0f, 20.0f)), c = vsub(sp.p, mo.p);
+            static int32_t tick;
+            int32_t tk = (int32_t)(g.t + 0.5f);
+            float cl;
+            amb_fire = 0.06f + 14.0f / (vdot(a, a) + 45.0f);
+            amb_moth = mo.st == FLY && g.job != J_RING ? 5.0f / (vdot(c, c) + 9.0f) : 0.0f;
+            amb_cricket = sp.p.z < 6.0f ? 0.8f : 0.4f;
+            a = vsub(sp.p, v3_(25.0f, 10.0f, 37.0f));
+            cl = 5.0f / (vdot(a, a) + 50.0f);
+            if (tk != tick) { tick = tk; snd(SND_TRI, tk & 1 ? 1250.0f : 980.0f, cl, 9.0f, 0.0f); }
+        }
+    }
+    camera(dt);
+    r3_zclear();
+    lcd_sync();                          /* the last picture has gone out: its memory is free */
+    t0 = plat_ticks24();
+    cv_w = cv_h = SCR;
+    cv_oy = cv_y0 = 0;
+    cv_y1 = SCR;
+    scene();
+    hud();
+    us = (plat_ticks24() - t0) / PLAT_TICKS_PER_US;
+    g.us_draw = g.us_draw ? g.us_draw + ((int32_t)(us - g.us_draw) >> 3) : us;
+    lcd_blit(0, 0, SCR, SCR / 2, cv_px);
+    lcd_blit(0, SCR / 2, SCR, SCR / 2, cv_px + SCR * SCR / 2);
+    plat_glow(1);
+    plat_leds((g.st == ST_TITLE ? 1u << B_PLAY : 0u) | g.btn, g.st == ST_PLAY ? K_WALK | K_BACK | K_JUMP | K_WEB : 0u);
+    ann_tick(plat_ms());
+    if (ann_on() && ann_where()) ann_say(g.st == ST_TITLE ? "DOWN UNDER. PRESS PLAY" : g.spoken, 0, ANN_NOW);
+}
+
+/* =================================================================== start === */
+static void lut_make(void)
+{
+    /* the ramps' brightest colours, as light: mahogany, oak, green paper, red, cream, gold, blue, spider and stone */
+    static const float R[8][3] = {{0.52f, 0.20f, 0.085f}, {0.74f, 0.42f, 0.19f}, {0.24f, 0.46f, 0.27f}, {0.72f, 0.10f, 0.075f},
+                                  {0.92f, 0.82f, 0.62f}, {1.0f, 0.66f, 0.17f}, {0.16f, 0.25f, 0.60f}, {0.66f, 0.52f, 0.38f}};
+    static const float WC[3] = {1.0f, 0.60f, 0.27f}, CC[3] = {0.24f, 0.42f, 0.95f};
+    for (int t = 0; t < 64; t++) {
+        float sh = fm_powf(((float)(t & 7) + 0.75f) / 7.75f, 1.75f);
+        for (int w = 0; w < 16; w++)
+            for (int c = 0; c < 8; c++) {
+                float lw = (float)w / 15.0f, lc = (float)c / 7.0f, v[3];
+                for (int k = 0; k < 3; k++) {
+                    float e = R[t >> 3][k] * sh * (lw * lw * 3.4f * WC[k] + lc * lc * 1.5f * CC[k]);
+                    if ((t >> 3) == 5) e += 0.35f * lw * lw * sh * sh * (k == 2 ? 0.5f : 1.0f);   /* gold and flame, whiter at the top */
+                    e = 1.0f - fm_expf(-1.7f * e);
+                    v[k] = fm_powf(e + 1e-5f, 0.4545f) * 255.0f;
+                }
+                lut[w << 9 | c << 6 | t] = swap16(RGB((uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2]));
+            }
+    }
+}
+
+void app_init(void)
+{
+    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC) {
+        set.magic = SET_MAGIC;
+        set.best = 0;
+        set.fast = 0;
+        set.numbers = 1;                 /* (on while the room is a test) */
+        set.rsv[0] = set.rsv[1] = 0;
+    }
+}
+
+void app_ui_init(void)
+{
+    int t, x, y;
+    room_make();
+    for (t = 0; t < (int)ASSET_LUX; t++) lightmap[t] = LIGHT[t];
+    for (t = 0; t < NTEX; t++) {
+        uint8_t *d = textures + (uint32_t)t * TEX_BYTES;
+        for (x = 0; x < 4096; x++) d[x] = TEXTURES[t][x];
+        for (y = 0; y < 32; y++) for (x = 0; x < 32; x++) d[4096 + y * 32 + x] = d[y * 128 + x * 2];
+        for (y = 0; y < 16; y++) for (x = 0; x < 16; x++) d[5120 + y * 16 + x] = d[y * 256 + x * 4];
+    }
+    lut_make();
+    r3.fb = cv_px;
+    r3.zb = zbuf;
+    r3.tex = textures;
+    r3.lm = lightmap;
+    r3.lut = lut;
+    r3.flick = 256u;
+    for (t = 0; t < 40; t++) fire_step();
+    g.tilt = 0.36f;
+    g.dist = 4.5f;
+    sp.lt.w = 100.0f;
+    g.frame_at = plat_ticks24();
+    title();
+}
+
+int app_expect(const char *what, int *got)
+{
+#ifdef PLAT_HOST
+    struct { const char *n; int v; } E[] = {
+        {"state", g.st}, {"job", g.job}, {"caught", g.caught}, {"mode", sp.mode}, {"steps", (int)sp.steps},
+        {"x", (int)sp.p.x}, {"y", (int)sp.p.y}, {"z", (int)sp.p.z}, {"nx", (int)(sp.n.x * 1.01f)}, {"ny", (int)(sp.n.y * 1.01f)}, {"nz", (int)(sp.n.z * 1.01f)},
+        {"quads", nquads == ASSET_QUADS && nlux == ASSET_LUX}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)r3.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
+    };
+    if (!strncmp(what, "pose", 4)) {     /* poseN: stand it somewhere */
+        static const struct { v3 o, d, f; } PO[] = {
+            {{44, 4, 14}, {0, -1, 0}, {0.7f, 0, 0.7f}}, {{0.5f, 14, 10}, {-1, 0, 0}, {0, 0.7f, 0.7f}}, {{24, 20, 20}, {0, 1, 0}, {0.7f, 0, 0.7f}},
+            {{14, 12, 9}, {0, -1, 0}, {-0.8f, 0, -0.6f}}, {{36, 25, 38}, {0, -1, 0}, {1, 0, 0}}, {{20, 14, 35}, {0, 0, 1}, {0.6f, 0.8f, 0}},
+            {{15, 15, 6.2f}, {0, -1, 0}, {1, 0, 0}}, {{38, 12, 30}, {0, -1, 0}, {1, 0, -0.9f}}, {{24, 9, 5}, {0, -1, 0}, {0.1f, 0, -1}}, {{45, 10, 25}, {1, 0, 0}, {0, 0.4f, -1}}};
+        int k = what[4] - '0';
+        hit_t h;
+        if (ray(PO[k].o, PO[k].d, 60, &h)) {
+            sp.p = h.p; sp.n = h.n; sp.surf = h.surf; sp.mode = M_WALK; sp.f = unit(vmad(PO[k].f, h.n, -vdot(PO[k].f, h.n)));
+            sp.vp = sp.p; sp.vn = sp.n; sp.vf = sp.f; g.cp = sp.p; g.cn = sp.n; g.cf = sp.f; g.turn = 0;
+            for (int i = 0; i < NLEG; i++) { sp.ft[i].at = rest_foot(i, 0); sp.ft[i].t = 1; }
+        }
+        *got = k;
+        return 1;
+    }
+    if (!strcmp(what, "ring")) { g.job = J_RING; *got = 1; return 1; }
+    for (unsigned i = 0; i < sizeof E / sizeof E[0]; i++)
+        if (!strcmp(what, E[i].n)) { *got = E[i].v; return 1; }
+#endif
+    (void)what; (void)got;
+    return 0;
+}
