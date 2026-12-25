@@ -9,7 +9,7 @@
 
 /* (whole words, on whole-word addresses: the FM-1 stops at a 32-bit read or write off one) */
 #define WORDS __attribute__((aligned(4)))
-static uint16_t zbuf[SCR * SCR] WORDS PLAT_POOL;
+static uint16_t zbuf[SCR * SCR / 2] WORDS PLAT_POOL;
 static uint8_t textures[NTEX * TEX_BYTES] WORDS PLAT_POOL;
 static uint16_t lightmap[(ASSET_LUX + 1) & ~1] WORDS PLAT_POOL;
 static uint16_t lut[16 * 8 * 64];
@@ -898,6 +898,8 @@ static int32_t words(int32_t x, int32_t y, const felucca_font_t *f, const char *
 static void mid(int32_t y, const felucca_font_t *f, const char *s, uint16_t c) { words(120 - text_w(f, s) / 2, y, f, s, c); }
 static void dim_rows(int y0, int y1)     /* the picture darker behind words */
 {
+    if (y0 < cv_y0) y0 = cv_y0;
+    if (y1 > cv_y1) y1 = cv_y1;
     uint16_t *p = cv_px + y0 * SCR, *e = cv_px + y1 * SCR;                   /* (fm1-base's canvas: no whole-word address promised) */
     for (; p < e; p++) *p = swap16((swap16(*p) >> 1) & 0x7BEFu);
 }
@@ -955,7 +957,7 @@ static void hud(void)
         mid(188, &FONT_XS, "SELECT TURNS   KEYS: WALK BACK JUMP WEB", RGB(214, 206, 190));
         b[0] = 0;
         if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); }
-        else put(b, sizeof b, "THE LIBRARY  -  TEST 2");
+        else put(b, sizeof b, "THE LIBRARY  -  TEST 3");
         mid(204, &FONT_XS, b, RGB(255, 190, 100));
     } else {
         if (g.job != J_RING && mo.st != CAUGHT) marker(vmad(mo.p, v3_(0, 1, 0), 0.4f), RGB(255, 214, 120));
@@ -999,24 +1001,25 @@ static uint32_t host_kpx;
 static v3 host_was;
 #endif
 
-static void scene(void)
+static void scene(void)                  /* the band eng.y0 .. eng.y1 */
 {
-    eng.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
-    r3_quads(quads, nquads);
+    r3_zclear();
+    r3_quads(quads);
     poll();
     draw_things();
-    if (g.st != ST_TITLE || 1) draw_spider();
+    draw_spider();
     draw_moth();
     draw_ring();
     if (spid.mode != M_WALK) r3_line(vmad(spid.vp, spid.vf, -0.6f), spid.silk, ADD(120, 130, 150));
     if (g.web_t > 0.0f) r3_line(g.web_a, g.web_b, ADD(140, 150, 170));
     draw_glows();
     if (eng.fast)
-        for (int y = 0; y < SCR; y += 2) {
+        for (int y = eng.y0; y < eng.y1; y += 2) {
             const uint16_t *a = cv_px + y * SCR;
             uint16_t *b = cv_px + (y + 1) * SCR;
             for (int x = 0; x < SCR; x++) b[x] = a[x];
         }
+    hud();
 }
 
 void app_frame(void)
@@ -1072,18 +1075,22 @@ void app_frame(void)
         }
     }
     camera(dt);
-    r3_zclear();
-    lcd_sync();                          /* the last picture has gone out: its memory is free */
-    t0 = plat_ticks24();
-    cv_w = cv_h = SCR;
-    cv_oy = cv_y0 = 0;
-    cv_y1 = SCR;
-    scene();
-    hud();
-    us = (plat_ticks24() - t0) / PLAT_TICKS_PER_US;
+    eng.flick = (uint32_t)(int)(250.0f + 6.0f * fm_sinf(g.t * 9.3f) + 5.0f * fm_sinf(g.t * 14.9f + 1.0f));
+    r3_look(quads, nquads);
+    /* the picture in two bands: while one goes out to the screen the other is drawn, and nobody waits. A band's memory
+     * is free once the next one's sending has begun, which itself waits for it (lcd_blit) */
+    us = 0;
+    for (int k = 0; k < 2; k++) {
+        t0 = plat_ticks24();
+        cv_w = cv_h = SCR;
+        cv_oy = 0;
+        eng.y0 = cv_y0 = k * (SCR / 2);
+        eng.y1 = cv_y1 = (k + 1) * (SCR / 2);
+        scene();
+        us += (plat_ticks24() - t0) / PLAT_TICKS_PER_US;
+        lcd_blit(0, (uint32_t)eng.y0, SCR, SCR / 2, cv_px + eng.y0 * SCR);
+    }
     g.us_draw = g.us_draw ? g.us_draw + ((int32_t)(us - g.us_draw) >> 3) : us;
-    lcd_blit(0, 0, SCR, SCR / 2, cv_px);
-    lcd_blit(0, SCR / 2, SCR, SCR / 2, cv_px + SCR * SCR / 2);
     plat_glow(1);
     plat_leds((g.st == ST_TITLE ? 1u << B_PLAY : 0u) | g.btn, g.st == ST_PLAY ? K_WALK | K_BACK | K_JUMP | K_WEB : 0u);
     ann_tick(plat_ms());

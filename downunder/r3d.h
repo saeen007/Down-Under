@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * DOWN UNDER: the 3D engine. Flat quads with a texture and a baked light map, ellipsoids shaded a pixel at a time, soft
  * additions (glows, silk, dust) and cast shadows, all into a 240 x 240 picture with a 16-bit depth buffer.
+ * The picture is drawn in two bands, so one can go out to the screen while the other is drawn (app.c app_frame).
  *
  * Colour: a texel is one of 64 colours (8 ramps of 8 shades). Light has two parts, W (lamp and fire, warm) and C (the
  * moon, cool); LUT[W 0..15][C 0..7][texel] is the finished pixel, byte-swapped for the panel. Levels are dithered. */
@@ -38,7 +39,8 @@ typedef struct {                         /* how a thing that moves is lit */
 } light_t;
 
 typedef struct {
-    uint16_t *fb, *zb;
+    uint16_t *fb, *zb;                   /* the whole picture; the depths of the band being drawn */
+    int y0, y1;                          /* that band's rows */
     const uint8_t *tex;                  /* a texture: 64 x 64, then 32 x 32, then 16 x 16 */
     const uint16_t *lm;                  /* luxels: W << 8 | C */
     const uint16_t *lut;
@@ -51,7 +53,8 @@ extern r3_t eng;                         /* (never name a variable like a regist
 
 #define TEX_BYTES (4096u + 1024u + 256u)
 void r3_zclear(void);
-void r3_quads(const face_t *q, int n);
+void r3_look(const face_t *q, int n);    /* which of them the camera sees, near ones first: once a picture */
+void r3_quads(const face_t *q);          /* those, drawn: once a band */
 /* a1, a2, a3: the half axes, at right angles. map 0: the picture seen from a2's side (a1 across, a3 up it); 1: round it, a2 the pole */
 void r3_ellipsoid(v3 c, v3 a1, v3 a2, v3 a3, const uint8_t *tex64, int map, const light_t *l);
 void r3_shadow(const v3 *p, int n);      /* a convex shape on a surface: darkens that surface once */
