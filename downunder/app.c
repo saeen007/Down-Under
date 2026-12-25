@@ -898,8 +898,8 @@ static int32_t words(int32_t x, int32_t y, const felucca_font_t *f, const char *
 static void mid(int32_t y, const felucca_font_t *f, const char *s, uint16_t c) { words(120 - text_w(f, s) / 2, y, f, s, c); }
 static void dim_rows(int y0, int y1)     /* the picture darker behind words */
 {
-    uint32_t *p = (uint32_t *)(void *)(cv_px + y0 * SCR), *e = (uint32_t *)(void *)(cv_px + y1 * SCR);
-    for (; p < e; p++) *p = (*p >> 1) & 0xEF7BEF7Bu;     /* (byte-swapped 565, halved) */
+    uint16_t *p = cv_px + y0 * SCR, *e = cv_px + y1 * SCR;                   /* (fm1-base's canvas: no whole-word address promised) */
+    for (; p < e; p++) *p = swap16((swap16(*p) >> 1) & 0x7BEFu);
 }
 
 static void big_name(int32_t y)          /* the name at twice the big face, in lamplight */
@@ -1013,9 +1013,9 @@ static void scene(void)
     draw_glows();
     if (eng.fast)
         for (int y = 0; y < SCR; y += 2) {
-            const uint32_t *a = (const uint32_t *)(const void *)(cv_px + y * SCR);
-            uint32_t *b = (uint32_t *)(void *)(cv_px + (y + 1) * SCR);
-            for (int x = 0; x < SCR / 2; x++) b[x] = a[x];
+            const uint16_t *a = cv_px + y * SCR;
+            uint16_t *b = cv_px + (y + 1) * SCR;
+            for (int x = 0; x < SCR; x++) b[x] = a[x];
         }
 }
 
