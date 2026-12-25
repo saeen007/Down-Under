@@ -30,8 +30,22 @@ You can walk on every surface, and stand on the loose things.
 
 ## The puzzles
 
-- **The library:** get the brass key from the desk to the lock. The door swings open; walk through.
-- **The kitchen:** the fridge is far too heavy to pull open. Its handle gives way under enough weight.
+- **The library:** a note on the desk with a moth on it, a tall clock that is wrong, and a locked door.
+- **The kitchen:** a fridge whose handle needs more weight than the room has. A stove that burns feet and silk, and a sink full of water, are in the way of some of it.
+
+What you lead on a thread comes through the door with you, if it is light. Some things are fixed but can be pulled: grab them, then use K2. After about a minute without headway the game gives a hint.
+
+<details><summary>The answers</summary>
+
+1. Pull the lamp's cord: the moth leaves for the candle. Go to the note and read the time on it (it changes each game).
+2. Grab a hand of the tall clock and turn K2 until it shows that time. The case opens and the key falls out.
+3. Tie the key's thread over the door and hoist it to the lock.
+4. Lead the toy block into the kitchen.
+5. Grab the kettle and jump off the table: the fall tips it and puts the fire out. The pan is safe to take.
+6. From the window sill, grab the plug's chain and pull. The mug is at the bottom of the sink.
+7. Hang the pan, the onion, the mug and the block from the fridge's handle.
+
+</details>
 
 A room stays as you left it until you go back to the title page.
 

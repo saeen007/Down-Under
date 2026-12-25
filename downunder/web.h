@@ -1,23 +1,47 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * DOWN UNDER: loose things and the web. Things are upright boxes with weight (the wool a ball) that fall, stack and are
  * dragged; a thread holds a thing to the spider or to a fixed point, slack or taut. Part of app.c, after the game's state. */
-enum { L_WOOL, L_BLOCK, L_KEY, L_BOOK, L_PAN, L_ONION, L_MUG, L_IRON };          /* four to a room */
-static int kind(int i) { return room * NLOOSE + i; }
+enum { L_WOOL, L_BLOCK, L_KEY, L_BOOK, L_PAN, L_ONION, L_MUG, L_IRON };          /* four to a room to begin with */
+#define NOTHING 255
+#define NNATIVE 4                        /* (the other places are for what the spider brings) */
 #define NTHREAD 6                        /* tied at once; the oldest goes first */
 typedef struct {
     v3 p, v, e;                          /* the middle, its speed, half its size */
     float mass, still;                   /* over 5: too heavy to move; how long it has lain still */
     v3 bx, bz;                           /* how it is turned (the wool rolls, the key points) */
-    uint8_t ground, shut;                /* on something; done with */
+    uint8_t ground, shut, what;          /* on something; out of the game; L_* */
     light_t lt;
 } loose_t;
 static loose_t lo[NLOOSE];
+static int kind(int i) { return i < NLOOSE ? lo[i].what : NOTHING; }
+static int find(int what) { for (int i = 0; i < NLOOSE; i++) if (lo[i].what == what) return i; return -1; }
 typedef struct { v3 at; int obj; float len; uint8_t on, taut; } thread_t;
 static thread_t tied[NTHREAD], held;     /* held.on: a thread from the spider to held.obj */
 static int ntied, aim_obj;               /* the newest tied one is the last; what the web would catch, -1 nothing */
 static float over;                       /* how far the held thing lags past its thread */
 #define KEYHOLE v3_(0.8f, 9.4f, 24.1f)   /* the library door's */
 #define HANDLE v3_(8.35f, 9.75f, 21.6f)  /* the refrigerator's: where a thread sits on it */
+
+/* what is fixed but can be pulled: a thread's obj from NLOOSE up. Two to a room */
+enum { F_CORD, F_HAND, F_KETTLE, F_CHAIN };
+#define NTHING (NLOOSE + 2)
+#define NOTE v3_(10.9f, 7.65f, 8.3f)     /* the scrap of paper on the desk */
+#define DIAL v3_(25.0f, 17.0f, 36.1f)
+static int fix_of(int i) { return room * 2 + i - NLOOSE; }
+static v3 fix_at(int f)
+{
+    float a = g.clock * (6.2831853f / 60.0f);
+    switch (f) {
+    case F_CORD: return v3_(9.7f, 8.2f, 7.7f);
+    case F_HAND: return vadd(DIAL, v3_(1.55f * fm_sinf(a), 1.55f * fm_cosf(a), -0.1f));
+    case F_KETTLE: return v3_(20.4f, 13.05f, 36.0f);
+    default: return v3_(26.7f, 9.25f, 2.6f);
+    }
+}
+static int fix_live(int f) { return f == F_CORD || (f == F_HAND && !case_st) || (f == F_KETTLE && g.fire) || (f == F_CHAIN && !g.drain); }
+static v3 thing_at(int i) { return i < NLOOSE ? lo[i].p : fix_at(fix_of(i)); }
+static float thing_r(int i) { return i < NLOOSE ? lo[i].e.x : 0.45f; }
+static float thing_mass(int i) { return i < NLOOSE ? lo[i].mass : 0.0f; }
 
 static void light_on(v3 p, int surf, light_t *l, float k);
 static const uint8_t *skin(int i);
@@ -31,15 +55,23 @@ static void loose_box(int i)
 
 static void loose_place(void)
 {
-    static const struct { float x, y, z, ex, ey, ez, m; } S[NROOM * NLOOSE] = {
+    static const struct { float x, y, z, ex, ey, ez, m; } S[NROOM * NNATIVE] = {
         {21.5f, 0.9f, 18.5f, 0.65f, 0.65f, 0.65f, 0.6f}, {30.0f, 1.1f, 15.5f, 0.85f, 0.85f, 0.85f, 1.6f},
         {13.6f, 7.8f, 9.4f, 0.42f, 0.2f, 0.42f, 1.0f}, {9.5f, 0.5f, 31.0f, 1.6f, 0.45f, 1.2f, 9.0f},
-        {27.4f, 10.1f, 35.6f, 0.8f, 0.3f, 0.8f, 2.0f}, {25.0f, 8.8f, 18.0f, 0.55f, 0.55f, 0.55f, 1.0f}, {43.0f, 13.9f, 1.6f, 0.42f, 0.5f, 0.42f, 1.2f}, {17.0f, 0.8f, 28.0f, 0.75f, 0.75f, 0.75f, 9.0f}};
+        {27.4f, 10.1f, 35.6f, 0.8f, 0.3f, 0.8f, 2.0f}, {25.0f, 8.8f, 18.0f, 0.55f, 0.55f, 0.55f, 1.0f}, {22.8f, 6.6f, 3.6f, 0.42f, 0.5f, 0.42f, 1.2f}, {17.0f, 0.8f, 28.0f, 0.75f, 0.75f, 0.75f, 9.0f}};
     for (int i = 0; i < NLOOSE; i++) {
-        lo[i].p = v3_(S[kind(i)].x, S[kind(i)].y, S[kind(i)].z);
-        lo[i].e = v3_(S[kind(i)].ex, S[kind(i)].ey, S[kind(i)].ez);
+        int k = room * NNATIVE + i;
+        if (i >= NNATIVE) {
+            lo[i].what = NOTHING;
+            lo[i].shut = 1;
+            for (k = 0; k < 6; k++) lbox[i][k] = -60.0f + (float)(k / 3);
+            continue;
+        }
+        lo[i].what = (uint8_t)k;
+        lo[i].p = v3_(S[k].x, S[k].y, S[k].z);
+        lo[i].e = v3_(S[k].ex, S[k].ey, S[k].ez);
         lo[i].v = v3_(0, 0, 0);
-        lo[i].mass = S[kind(i)].m;
+        lo[i].mass = S[k].m;
         lo[i].still = 0.0f;
         lo[i].ground = lo[i].shut = 0;
         lo[i].bx = v3_(1, 0, 0);
@@ -106,7 +138,7 @@ static void loose_step(float dt)
     v3 hand = vmad(spid.p, spid.n, 0.5f), was[NLOOSE];
     float h = dt * (1.0f / 3.0f);
     for (i = 0; i < NLOOSE; i++) was[i] = lo[i].p;
-    if (held.on && spid.mode != M_WALK) held.len = fm_maxf(held.len, len(vsub(hand, lo[held.obj].p)));   /* it pays out in the air */
+    if (held.on && spid.mode != M_WALK && held.obj < NLOOSE) held.len = fm_maxf(held.len, len(vsub(hand, lo[held.obj].p)));   /* it pays out in the air */
     for (s = 0; s < 3; s++)
         for (i = 0; i < NLOOSE; i++) {
             loose_t *o = &lo[i];
@@ -175,8 +207,8 @@ static void loose_step(float dt)
             o->bz = unit(lerp(o->bz, a, fm_minf(1.0f, dt * 9.0f)));
         }
     }
-    over = held.on ? fm_maxf(0.0f, len(vsub(hand, lo[held.obj].p)) - held.len) : 0.0f;
-    if (held.on && lo[held.obj].mass > 5.0f && over > 0.0f) held.len += over;         /* a heavy thing stays; the thread pays out */
+    over = held.on ? fm_maxf(0.0f, len(vsub(hand, thing_at(held.obj))) - held.len) : 0.0f;
+    if (held.on && thing_mass(held.obj) > 5.0f && over > 0.0f) held.len += over;         /* a heavy thing stays; the thread pays out */
 }
 
 /* what the web would catch: the thing nearest the middle of the look, in plain sight */
@@ -187,14 +219,14 @@ static void aim_things(void)
     aim_obj = -1;
     if (held.on || spid.mode != M_WALK)
         return;
-    for (int i = 0; i < NLOOSE; i++) {
-        v3 d = vsub(lo[i].p, o), c = vsub(lo[i].p, eng.pos);
+    for (int i = 0; i < NTHING; i++) {
+        v3 at = thing_at(i), d = vsub(at, o), c = vsub(at, eng.pos);
         float l = len(d), a = vdot(c, look) * fm_rsqrtf(vdot(c, c) + 1e-6f);
         hit_t h;
-        if (lo[i].shut || l > 26.0f || l < 0.3f) continue;
+        if ((i < NLOOSE ? lo[i].shut != 0 : !fix_live(fix_of(i))) || l > 26.0f || l < 0.3f) continue;
         if (l < 3.0f) a += 0.06f;                              /* close by: easier still */
         if (a <= best) continue;
-        if (ray(o, vmul(d, 1.0f / l), l, &h) && h.surf != -2 - i && h.t < l - lo[i].e.x) continue;
+        if (ray(o, vmul(d, 1.0f / l), l, &h) && (i >= NLOOSE || h.surf != -2 - i) && h.t < l - thing_r(i)) continue;
         best = a;
         aim_obj = i;
     }
@@ -226,9 +258,8 @@ static void grab(int i)
     held.on = 1;
     held.obj = i;
     held.taut = 0;
-    held.len = fm_maxf(1.6f, len(vsub(lo[i].p, vmad(spid.p, spid.n, 0.5f))));
-    lo[i].still = 0.0f;
-    g.did |= DID_GRAB;
+    held.len = fm_maxf(i < NLOOSE ? 1.6f : 0.3f, len(vsub(thing_at(i), vmad(spid.p, spid.n, 0.5f))));
+    if (i < NLOOSE) { lo[i].still = 0.0f; g.did |= DID_GRAB; }
     snd(SND_TRI, 620.0f, 0.16f, 90.0f, 3000.0f);
 }
 
@@ -268,6 +299,20 @@ static void reel(int32_t d)              /* the knob: clockwise winds in */
     thread_t *t = held.on ? &held : ntied ? &tied[ntied - 1] : 0;
     if (!t)
         return;
+    if (t->obj >= NLOOSE) {                                    /* something fixed: the hand turns, the rest are pulled */
+        if (fix_of(t->obj) == F_HAND) {
+            float was = g.clock;
+            g.clock += (float)d * 10.0f;
+            if (g.clock >= 720.0f) g.clock -= 720.0f;
+            if (g.clock < 0.0f) g.clock += 720.0f;
+            snd(SND_TRI, 1500.0f, 0.1f, 8.0f, 0.0f);
+            if ((int)(was / 60.0f) != (int)(g.clock / 60.0f)) snd(SND_SINE, 330.0f, 0.25f, 500.0f, 0.0f);
+        } else if (over < 2.0f) {
+            t->len = fm_clampf(t->len - (float)d * 0.4f, 0.3f, 34.0f);
+            snd(SND_NOISE, d > 0 ? 3800.0f : 2600.0f, 0.07f, 7.0f, 0.0f);
+        }
+        return;
+    }
     if (lo[t->obj].mass > 5.0f) {
         if (d > 0 && held.on) {                                /* it won't come to the spider, so the spider goes to it */
             v3 at = lo[t->obj].p;
@@ -287,7 +332,7 @@ static void reel(int32_t d)              /* the knob: clockwise winds in */
 /* the room's faces, and at their end those of its loose boxes and of what shows through the doorway */
 static void loose_faces(void)
 {
-    int k, f, n = nquads, lm = ASSET_LUX;
+    int k, f, n = nquads, lm = (ASSET_LUX + 1) & ~1;
     for (k = 0; k < NLOOSE; k++) {
         const loose_t *o = &lo[k];
         int what = kind(k);
@@ -328,12 +373,28 @@ static void loose_faces(void)
         q->lm = 0;
         q->lw = q->lh = 2;
     }
+    if (room == 1 && g.water > 0.02f) {                        /* the sink's water */
+        face_t *q = &quads[n++];
+        light_t l;
+        l.w = l.c = 0.0f;
+        light_on(v3_(22.0f, 9.0f, 3.3f), -1, &l, 1.0f);
+        q->o[0] = 18.2f; q->o[1] = water_y(); q->o[2] = 0.8f;
+        q->a = 7.6f; q->b = 5.0f;
+        q->au = 0; q->av = 2; q->an = 1; q->neg = 0;
+        q->flags = 0;
+        q->u0 = 20.0f + 5.0f * fm_sinf(g.t * 0.6f); q->su = 90.0f; q->v0 = 20.0f + 5.0f * fm_cosf(g.t * 0.5f); q->sv = 60.0f;
+        q->tex = (uint8_t)slot_of(T_WATER);
+        q->lm = (uint16_t)lm;
+        q->lw = q->lh = 2;
+        lightmap[lm] = lightmap[lm + 1] = lightmap[lm + 2] = lightmap[lm + 3] = (uint16_t)((uint32_t)(int)(l.w * 0.8f) << 8 | 170u);
+    }
     r3_look(quads, n);
 }
 
-static v3 swing(v3 p, int turn)          /* a point (or with turn a direction) of the opening door, as far as it is open */
+/* a point (or with turn a direction) of what opens, as far as it is open. h: 0 the door, 2 the clock's case */
+static v3 swing(v3 p, int turn, int h)
 {
-    float a = leaf_a * 1.5708f, c = fm_cosf(a), s = fm_sinf(a), hx = turn ? 0.0f : ROOMS[room].hinge[0], hz = turn ? 0.0f : ROOMS[room].hinge[1], x = p.x - hx, z = p.z - hz;
+    float a = (h ? case_a : leaf_a) * 1.5708f, c = fm_cosf(a), s = fm_sinf(a), hx = turn ? 0.0f : ROOMS[room].hinge[h], hz = turn ? 0.0f : ROOMS[room].hinge[h + 1], x = p.x - hx, z = p.z - hz;
     return v3_(hx + x * c + z * s, p.y, hz - x * s + z * c);
 }
 
@@ -342,7 +403,8 @@ static void leaf_draw(void)
     static const v3 AX[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     int part = 0;
     for (int i = 0; i < NBOX; i++) {
-        if (!(BOXES[i].flags & BF_LEAF))
+        int h = BOXES[i].flags & BF_CASE ? 2 : 0;
+        if (!(BOXES[i].flags & (BF_LEAF | BF_CASE)))
             continue;
         for (int f = 0; f < 6; f++) {
             const face_t *q;
@@ -350,10 +412,10 @@ static void leaf_draw(void)
             if (surf_quad[i * 6 + f] < 0) continue;
             q = &quads[surf_quad[i * 6 + f]];
             o = v3_(q->o[0], q->o[1], q->o[2]);
-            if (part == 1) o.y -= g.sag;                          /* the lever gives under a load */
-            a = swing(vmul(AX[q->au], q->a), 1);
-            b = swing(vmul(AX[q->av], q->b), 1);
-            r3_panel(q, swing(o, 0), a, b, room == 0 ? 0 : (q->an == 2) != q->neg ? 1 : -1);
+            if (part == 1 && room == 1) o.y -= g.sag;                          /* the lever gives under a load */
+            a = swing(vmul(AX[q->au], q->a), 1, h);
+            b = swing(vmul(AX[q->av], q->b), 1, h);
+            r3_panel(q, swing(o, 0, h), a, b, room == 0 && !h ? 0 : (q->an == 2) != q->neg ? 1 : -1);
         }
         part++;
     }
@@ -376,6 +438,7 @@ static void silk(v3 a, v3 b, float slack, uint32_t c)          /* a thread, sagg
 
 static v3 knot(int i)                    /* where a thread meets a thing */
 {
+    if (i >= NLOOSE) return thing_at(i);
     if (kind(i) == L_PAN) return vmad(lo[i].p, lo[i].bz, -1.65f);
     return kind(i) == L_KEY ? vmad(lo[i].p, lo[i].bz, -0.42f) : vadd(lo[i].p, v3_(0, lo[i].e.y * 0.9f, 0));
 }
@@ -451,5 +514,5 @@ static void loose_draw(void)
     for (i = 0; i < ntied; i++)
         silk(tied[i].at, knot(tied[i].obj), tied[i].len - len(vsub(tied[i].at, lo[tied[i].obj].p)), ADD(112, 120, 144));
     if (held.on)
-        silk(spinner(), knot(held.obj), held.len - len(vsub(spid.p, lo[held.obj].p)), ADD(144, 152, 176));
+        silk(spinner(), knot(held.obj), held.len - len(vsub(spid.p, thing_at(held.obj))), ADD(144, 152, 176));
 }

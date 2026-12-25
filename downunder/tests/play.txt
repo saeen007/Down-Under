@@ -36,95 +36,175 @@ wait 1600
 expect tied 0
 expect job 4
 expect inside 0
-# the key: thrown a thread, tied over the door, hoisted to the lock
-expect grab2 1
+# the note on the desk: the moth sits on it until the lamp goes out
+expect at13.12.9.200 1
+wait 3700
+shot e0.png
+expect note 0
+expect grab6 1
+turn K2 40
+wait 400
+expect lamp 0
+wait 600
+shot e1.png
+wait 5000
+expect note 1
+expect job 5
+shot e2.png
+# the tall clock: a hand on a thread, and the knob turns it
+expect at25.4.28.90 1
+wait 400
+turn K1 -6
+wait 300
+shot e3.png
+expect grab7 1
+expect settime 1
+wait 300
+shot e4.png
+wait 700
+expect job 6
+wait 2200
+expect case 2
+shot e5.png
+# the key, up to the lock
+expect grabkey 1
+turn K2 60
+wait 1500
 expect overdoor 1
 turn K2 25
-wait 1200
-turn K2 6
-wait 1200
-shot p4.png
-expect pose1 1
-wait 900
-turn K2 4
-wait 700
-turn K2 4
-wait 700
-turn K2 4
-wait 700
-turn K2 4
-wait 700
-turn K2 4
-wait 700
-# the key turns: the door swings, and there is the kitchen
-expect job 5
-shot d0.png
-wait 900
-expect at14.4.21.180 1
-wait 100
-shot d1.png
-wait 1500
-expect leaf 2
-shot d2.png
-key 0 down
-wait 2300
-key 0 up
-expect room 1
-expect job 6
-expect quads 1
-wait 300
-shot k0.png
-expect stray 0
-# the pan, the onion and the mug on the lever: each is too light alone
-expect grab0 1
-expect onhandle 1
-turn K2 25
-wait 1500
+wait 2500
 turn K2 12
 wait 1500
+turn K2 6
+wait 1000
+turn K2 6
+wait 1000
+turn K2 6
+wait 1000
+turn K2 6
+wait 1000
+turn K2 6
+wait 1000
+expect job 7
+wait 2500
+expect leaf 2
+# through the door with the toy block on a thread
+expect at6.4.21.180 1
+wait 200
+expect grabblock 1
+turn K2 80
+wait 2500
+turn K2 40
+wait 1500
+key 0 down
+wait 1500
+key 0 up
+wait 500
+expect room 1
+expect job 8
+expect has_block 1
+expect quads 1
+shot f0.png
+tapkey 7
+# the pan: a thread to it burns while the stove is lit, and so do feet
+expect at27.12.16.90 1
+wait 300
+shot f1.png
+expect grab0 1
+wait 1400
+expect held -1
+expect fire 1
+expect at27.12.35.90 1
+wait 60
+expect mode 1
+wait 1500
+# the kettle: too heavy to pull, but not for one who falls
+expect at35.12.20.0 1
+wait 300
+expect grab6 1
+turn K2 10
+wait 400
+expect fire 1
+key 0 down
+wait 100
+tapkey 4
+wait 1300
+key 0 up
+expect fire 0
+shot f2.png
+wait 1500
+# the sink: water, then the chain, from the sill
+expect at22.14.4.90 1
+wait 100
+expect mode 1
+wait 1500
+expect at24.4.12.270 1
+expect grab7 1
+turn K2 60
+wait 600
+expect water 10
+tapkey 7
+expect at26.13.1.90 1
+wait 300
+shot f3.png
+expect grab7 1
+turn K2 30
+wait 600
+shot f4.png
+wait 3300
+expect water 0
+shot f5.png
+# all of them on the lever: three are not enough, the block from the library is
+expect grab0 1
+expect onhandle 1
+turn K2 60
+wait 2500
+turn K2 40
+wait 1500
 expect load 20
+expect grab1 1
+expect onhandle 1
+turn K2 60
+wait 2000
+turn K2 40
+wait 1500
+expect load 30
+expect at22.13.1.90 1
+expect grab2 1
+turn K2 20
+wait 900
+expect onhandle 1
+turn K2 60
+wait 2500
+turn K2 40
+wait 1500
+expect load 42
 expect leaf 0
 expect at20.4.21.180 1
 wait 300
-shot k1.png
-expect grab1 1
+shot f6.png
+expect grabblock 1
 expect onhandle 1
-turn K2 25
-wait 1500
-turn K2 10
-wait 1500
-expect load 30
-expect leaf 0
-expect grab2 1
-expect onhandle 1
-turn K2 30
-wait 1500
-turn K2 30
-wait 1200
-turn K2 20
-wait 1500
-expect job 7
-shot k2.png
+turn K2 60
+wait 2500
+turn K2 40
+wait 2500
+expect job 9
 wait 2500
 expect leaf 2
-shot k3.png
 expect inside 0
-# dinner
-expect at12.4.20.180 1
-wait 400
-shot k4.png
 expect at5.10.21.180 1
 wait 300
 expect eaten 1
-expect job 8
-shot k5.png
-# back to the library, whose door is still open, and in again: the kitchen is as it was left
+expect job 10
+# back to the library, whose door is still open and its lamp still out, and in again
 expect at49.4.21.0 1
 key 0 down
 wait 900
 key 0 up
 expect room 0
 expect leaf 2
+expect lamp 0
 wait 400
 shot d3.png
 expect at3.4.21.180 1
@@ -133,8 +213,10 @@ wait 1300
 key 0 up
 expect room 1
 expect leaf 2
-expect job 8
+expect fire 0
+expect water 0
 expect inside 0
+expect stray 0
 # home, and start from the kitchen
 tap HOME
 wait 300
@@ -156,6 +238,7 @@ expect room 0
 tap PLAY
 wait 300
 expect job 4
+expect lamp 1
 # it walks; the ceiling: upside down, a jump lets go
 expect pose2 2
 wait 300

@@ -8,7 +8,7 @@
 #include "fastmath.h"
 
 enum { T_FLOOR, T_PAPER, T_PANEL, T_BOOKS, T_RUG, T_PLASTER, T_STONE, T_WOOD, T_LEATHER, T_CLOTH, T_WINDOW, T_FIRE, T_PAINT, T_TOY, T_COVER,
-    T_CHECK, T_WTILE, T_CUP, T_IRON, T_GING, T_ENAMEL, T_BENCH, T_VIEWK, T_VIEWL, T_BUTTER, NTEX };
+    T_CHECK, T_WTILE, T_CUP, T_IRON, T_GING, T_ENAMEL, T_BENCH, T_VIEWK, T_VIEWL, T_BUTTER, T_WATER, NTEX };
 enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOOL, S_ONION, S_COPPER, S_MUG, S_PLATE, S_IRONS, NSKIN };   /* the ellipsoids' pictures */
 
 #define RX 520
@@ -23,7 +23,10 @@ enum { S_GLOBE, S_SHADE, S_ABDOMEN, S_FUR, S_LEG, S_WING, S_GOLD, S_FLAME, S_WOO
 #define BF_GHOST 16u                     /* seen, not touched: the fire */
 #define BF_BIG 32u                       /* the texture at half its usual size of texel */
 #define BF_LEAF 64u                      /* part of the room's door that opens: drawn apart, turned about its hinge */
-typedef struct { int16_t a[3], b[3]; uint8_t side, top, flags; } box_t;
+#define BF_CASE 128u                     /* a second one: the tall clock's case */
+#define BF_WATER 256u                    /* the sink's water: goes when the plug is pulled */
+#define BF_APART (BF_LEAF | BF_CASE | BF_WATER)
+typedef struct { int16_t a[3], b[3]; uint8_t side, top; uint16_t flags; } box_t;
 #define B(x0, y0, z0, x1, y1, z1, side, top, fl) {{x0, y0, z0}, {x1, y1, z1}, side, top, fl}
 #define W2(x0, y0, z0, x1, y1, z1) B(x0, y0, z0, x1, y1, z1, T_WOOD, T_WOOD, 0)
 #define BK(x0, y0, x1, y1) B(x0, y0, 367, x1, y1, 394, T_BOOKS, T_PAPER_EDGE, BF_FITV)
@@ -52,7 +55,8 @@ static const box_t LIBRARY[] = {
     BK(306, 10, 400, 42), BK(420, 10, 454, 38), BK(306, 56, 352, 86), BK(372, 56, 454, 90), BK(306, 100, 420, 130),
     BK(326, 144, 454, 174), BK(306, 188, 360, 216), BK(380, 188, 454, 218),
     /* the tall clock between them */
-    W2(226, 0, 366, 274, 24, 400), W2(232, 24, 372, 268, 140, 400), W2(224, 140, 364, 276, 200, 400), W2(230, 200, 370, 270, 208, 400),
+    W2(226, 0, 366, 274, 24, 400), W2(232, 24, 394, 268, 140, 400), W2(232, 24, 372, 235, 140, 394), W2(265, 24, 372, 268, 140, 394),
+    B(232, 24, 370, 268, 140, 372, T_WOOD, T_WOOD, BF_CASE), W2(224, 140, 364, 276, 200, 400), W2(230, 200, 370, 270, 208, 400),
     /* the window: its frame, bars, sill, curtains and rod */
     B(180, 90, 0, 300, 240, 2, T_WINDOW, T_WINDOW, BF_FIT | BF_BRIGHT),
     W2(174, 84, 0, 180, 246, 8), W2(300, 84, 0, 306, 246, 8), W2(180, 240, 0, 300, 246, 8), W2(168, 80, 0, 312, 86, 22),
@@ -100,6 +104,7 @@ static const box_t KITCHEN[] = {
     PLAIN(20, 0, 0, 180, 84, 62, T_CUP), PLAIN(180, 0, 0, 260, 60, 62, T_CUP), PLAIN(260, 0, 0, 340, 84, 62, T_CUP),
     PLAIN(16, 84, 0, 182, 90, 66, T_BENCH), PLAIN(258, 84, 0, 344, 90, 66, T_BENCH),
     PLAIN(182, 60, 58, 258, 90, 66, T_BENCH), PLAIN(182, 60, 0, 258, 90, 8, T_BENCH),
+    B(182, 60, 8, 258, 86, 58, T_WATER, T_WATER, BF_WATER),
     /* the window over it */
     B(170, 120, 0, 270, 220, 2, T_WINDOW, T_WINDOW, BF_FIT | BF_BRIGHT),
     W2(164, 114, 0, 170, 226, 6), W2(270, 114, 0, 276, 226, 6), W2(170, 220, 0, 270, 226, 6), W2(158, 110, 0, 282, 116, 16),
@@ -141,7 +146,7 @@ typedef struct {
     float win[4];                        /* the window: x, x, y, y */
     struct { float x, y, z, r; } ball[2];/* solid balls: the globe or the kettle; the lamp's shade */
     float lamp[3];                       /* its light: down, up, through the glass */
-    float hinge[2];                      /* the door's: x, z. It opens towards +x */
+    float hinge[4];                      /* the door's: x, z; it opens towards +x. Then the clock case's: towards -z */
     float fire[4];                       /* the fire: where, and how strong (for things that move) */
     emit_t em[3];
 } room_t;
@@ -149,10 +154,10 @@ typedef struct {
 #define N_OF(a) ((int)(sizeof a / sizeof a[0]))
 static const room_t ROOMS[NROOM] = {
     {LIBRARY, N_OF(LIBRARY), T_FLOOR, T_PANEL, T_PAPER, T_PLASTER, {18.0f, 30.0f, 9.0f, 24.0f},
-     {{15.0f, 9.0f, 6.2f, 1.05f}, {8.2f, 10.5f, 6.8f, 1.25f}}, {17.0f, 9.0f, 9.0f}, {0.3f, 17.0f}, {47.5f, 3.6f, 20.0f, 60.0f},
+     {{15.0f, 9.0f, 6.2f, 1.05f}, {8.2f, 10.5f, 6.8f, 1.25f}}, {17.0f, 9.0f, 9.0f}, {0.3f, 17.0f, 23.2f, 37.2f}, {47.5f, 3.6f, 20.0f, 60.0f},
      {{48.9f, 3.2f, 20.0f, 4.2f, 74.0f, 26.0f, 0.0f, 48}, {38.2f, 6.5f, 20.8f, 0.25f, 5.0f, 2.5f, 0.0f, 12}, {0, 0, 0, 0, 0, 1, 0, 0}}},
     {KITCHEN, N_OF(KITCHEN), T_CHECK, T_WTILE, T_BUTTER, T_PLASTER, {17.0f, 27.0f, 12.0f, 22.0f},
-     {{20.4f, 11.0f, 36.0f, 1.35f}, {29.0f, 19.4f, 20.0f, 1.5f}}, {52.0f, 7.0f, 9.0f}, {7.2f, 15.0f}, {21.6f, 5.0f, 32.0f, 10.0f},
+     {{20.4f, 11.0f, 36.0f, 1.35f}, {29.0f, 19.4f, 20.0f, 1.5f}}, {52.0f, 7.0f, 9.0f}, {7.2f, 15.0f, 0, 0}, {21.6f, 5.0f, 32.0f, 10.0f},
      {{21.6f, 4.8f, 32.6f, 1.6f, 13.0f, 4.0f, 0.0f, 24}, {51.0f, 9.0f, 21.0f, 3.0f, 9.0f, 9.0f, 0.0f, 24}, {4.4f, 16.6f, 19.6f, 0.9f, 60.0f, 4.0f, 0.8f, 32}}},
 };
 static int room;                         /* the one loaded */
@@ -162,7 +167,7 @@ static int NBOX;
 #define NSURF (MAXBOX * 6 + 10)          /* surfaces: a box's six faces, then the room's ten */
 #define MAXQ 500
 #define MAXLUX 16384
-#define NSLOT 16
+#define NSLOT 18
 static uint8_t slots[NSLOT];             /* the texture in each place */
 static int nslot;
 static int slot_of(int t)
@@ -184,7 +189,7 @@ static face_t quads[MAXQ];
 static int nquads, nlux;
 static int16_t surf_quad[NSURF];         /* -1: hidden */
 static float bx[MAXBOX][6];
-#define NLOOSE 4
+#define NLOOSE 6
 static float lbox[NLOOSE][6];            /* the loose things' boxes (web.h), solid too: surf -2 - i */
 static int nlbox, ray_skip = -1;         /* how many; one not to meet; -2: none of them */
 
@@ -204,7 +209,7 @@ static void add_quad(int surf, int an, int neg, const float *lo, const float *hi
     q->a = a; q->b = b;
     q->au = (uint8_t)au; q->av = (uint8_t)av; q->an = (uint8_t)an; q->neg = (uint8_t)neg;
     q->tex = (uint8_t)slot_of(tex);
-    q->flags = (uint8_t)((fl & BF_BRIGHT ? QF_BRIGHT : 0u) | (fl & BF_HOLES ? QF_HOLES : 0u) | (tex == T_WINDOW ? QF_COOL : 0u) | (fl & BF_LEAF ? QF_OFF : 0u));
+    q->flags = (uint8_t)((fl & BF_BRIGHT ? QF_BRIGHT : 0u) | (fl & BF_HOLES ? QF_HOLES : 0u) | (tex == T_WINDOW ? QF_COOL : 0u) | (fl & BF_APART ? QF_OFF : 0u));
     q->u0 = lo[au] * dens; q->su = a * dens;
     q->v0 = -lo[av] * dens; q->sv = -b * dens;
     if (fl & BF_FIT) {
@@ -266,7 +271,7 @@ static void room_make(int r)
             uint32_t fl = BOXES[i].flags;
             hid = pos ? at >= ROOM[an] - 0.01f : at <= 0.01f;
             for (j = 0; j < NBOX && !hid; j++)           /* covered by another box */
-                hid = j != i && !(BOXES[j].flags & (BF_GHOST | BF_LEAF)) && bx[j][an] <= at + (pos ? 0.001f : -0.001f) && bx[j][an + 3] >= at + (pos ? 0.001f : -0.001f)
+                hid = j != i && !(BOXES[j].flags & (BF_GHOST | BF_APART)) && bx[j][an] <= at + (pos ? 0.001f : -0.001f) && bx[j][an + 3] >= at + (pos ? 0.001f : -0.001f)
                       && bx[j][au] <= bx[i][au] + 0.001f && bx[j][au + 3] >= bx[i][au + 3] - 0.001f && bx[j][av] <= bx[i][av] + 0.001f && bx[j][av + 3] >= bx[i][av + 3] - 0.001f;
             if ((fl & BF_FIT) && bx[i][an + 3] - bx[i][an] > 0.25f)
                 hid = 1;                                 /* a picture has its face alone */
@@ -279,26 +284,31 @@ static void room_make(int r)
         }
 }
 
-/* the opening door: 0 shut, 1 swinging (nothing to touch), 2 open, flat against its hinge's side */
-static void leaf_put(int st)
+/* what opens, flag BF_LEAF or BF_CASE: 0 shut, 1 swinging (nothing to touch), 2 open, a quarter turn about its hinge */
+static void leaf_put(uint32_t flag, int st)
 {
-    int first = 1;
+    int h = flag == BF_CASE ? 2 : 0;
     for (int i = 0; i < NBOX; i++)
-        if (BOXES[i].flags & BF_LEAF) {
-            const box_t *b = &BOXES[i];
-            float hx = ROOMS[room].hinge[0], hz = ROOMS[room].hinge[1];
+        if (BOXES[i].flags & flag) {
+            float hx = ROOMS[room].hinge[h], hz = ROOMS[room].hinge[h + 1], x0, x1, z0, z1;
             for (int k = 0; k < 3; k++) {
-                bx[i][k] = b->a[k] * 0.1f;
-                bx[i][k + 3] = b->b[k] * 0.1f;
+                bx[i][k] = BOXES[i].a[k] * 0.1f;
+                bx[i][k + 3] = BOXES[i].b[k] * 0.1f;
             }
-            if (st == 2 && first) {
-                float w = bx[i][5] - bx[i][2], t = bx[i][3] - bx[i][0];
-                bx[i][0] = hx; bx[i][3] = hx + w;
-                bx[i][2] = hz - t; bx[i][5] = hz;
-            } else if (st)
+            x0 = bx[i][0] - hx; x1 = bx[i][3] - hx; z0 = bx[i][2] - hz; z1 = bx[i][5] - hz;
+            if (st == 2) {
+                bx[i][0] = hx + z0; bx[i][3] = hx + z1;
+                bx[i][2] = hz - x1; bx[i][5] = hz - x0;
+            } else if (st == 1)
                 for (int k = 0; k < 6; k++) bx[i][k] = -50.0f + (float)(k / 3);
-            first = 0;
         }
+}
+static void water_put(float level)       /* the water's top at this height; under 6.1 it is gone */
+{
+    for (int i = 0; i < NBOX; i++)
+        if (BOXES[i].flags & BF_WATER)
+            for (int k = 0; k < 6; k++)
+                bx[i][k] = level < 6.1f ? -50.0f + (float)(k / 3) : k == 4 ? level : (k < 3 ? BOXES[i].a[k] : BOXES[i].b[k - 3]) * 0.1f;
 }
 
 /* ------------------------------------------------------- what a ray meets --- */

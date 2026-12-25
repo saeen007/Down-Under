@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * DOWN UNDER: makes assets.h on the computer: the textures, the ellipsoids' pictures, and each room's light (lamp, fires
- * and moon with soft shadows, then two bounces; the kitchen's twice: with the refrigerator shut and open). cc -O3 -march=native -fopenmp tools/make_assets.c -I. -I../include -lm */
+ * and moon with soft shadows, then two bounces; again for what can change it: the lamp, the stove, the refrigerator). cc -O3 -march=native -fopenmp tools/make_assets.c -I. -I../include -lm */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,6 +204,7 @@ static void textures(void)
     }
     EACH { UV; tex[T_ENAMEL][y * 64 + x] = P(CREAM, 5.9f + (fbm(u, v, 4, 251) - 0.45f) * 1.2f + (hash2(x, y, 252) - 0.5f) * 0.5f); }
     EACH { UV; float s = 4.3f + (fbm(u, v, 6, 255) - 0.45f) * 2.2f + (hash2(x, y, 256) - 0.5f) * 0.5f; tex[T_BUTTER][y * 64 + x] = (x + y) & 1 ? P(GOLD, s - 0.5f) : P(CREAM, s + 0.8f); }
+    EACH { UV; float a = fbm(u, v, 4, 257), s = 2.6f + 1.9f * sinf(a * 26) + (hash2(x, y, 258) - 0.5f) * 0.5f; tex[T_WATER][y * 64 + x] = P(s > 4.1f ? CREAM : BLUE, s > 4.1f ? 5 : s + 1); }
     EACH { UV; float vn = fabsf(fbm(u, v, 5, 261) - 0.47f);
         tex[T_BENCH][y * 64 + x] = P(vn < 0.018f ? STONE : CREAM, vn < 0.018f ? 3.2f : 4.6f + fbm(u, v, 8, 262) * 1.8f + (hash2(x, y, 263) - 0.5f) * 0.5f); }
     EACH { UV;                                           /* what shows of the kitchen from its doorway */
@@ -308,6 +309,7 @@ static float point(v3 p, v3 n, v3 at, float jitter, float power, float soft, int
     return sum / ns;
 }
 static v3 quad_n(const face_t *q) { float s = q->neg ? -1 : 1; return v3_(q->an == 0 ? s : 0, q->an == 1 ? s : 0, q->an == 2 ? s : 0); }
+static int lamp_on = 1, fire_on = 1;
 static int lit;                                          /* 1: the refrigerator is open */
 static lum_t direct(v3 p, v3 n)
 {
@@ -316,11 +318,14 @@ static lum_t direct(v3 p, v3 n)
     const room_t *R = &ROOMS[room];
     v3 sh = SHADE, foot = v3_(sh.x, sh.y - SHADE_R - 0.12f, sh.z), d0 = nrm(vsub(p, sh));
     /* the lamp: out of the shade's open foot, and some through its glass */
+    if (lamp_on) {
     r.w += point(p, n, foot, 0.8f, R->lamp[0], 2.5f, 24);
     r.w += point(p, n, v3_(sh.x, sh.y + SHADE_R + 0.1f, sh.z), 0.9f, R->lamp[1], 2.5f, 16);
     r.w += point(p, n, vmad(sh, d0, SHADE_R + 0.06f), 0.0f, R->lamp[2], 2.5f, 1);
+    }
     for (int i = 0; i < 2 + lit; i++) {
         const emit_t *e = &R->em[i];
+        if (room == 1 && i == 0 && !fire_on) continue;
         float l = e->n ? point(p, n, v3_(e->x, e->y, e->z), e->jit, e->power, e->soft, e->n) : 0;
         r.w += l * (1 - e->cool);
         r.c += l * e->cool;
@@ -459,8 +464,14 @@ int main(int argc, char **argv)
         if (NBOX > MAXBOX || nlux > MAXLUX || nquads > MAXQ - 14 || nslot >= NSLOT) { fprintf(stderr, "too many\n"); return 1; }
         lx[r] = nlux; qn[r] = nquads;
         if (nlux > most) most = nlux;
+        water_put(0);
         bake(f, r ? "LIGHT1" : "LIGHT0");
-        if (r == 1) { lit = 1; leaf_put(2); bake(f, "LIGHT2"); lit = 0; }
+        if (r == 0) { lamp_on = 0; bake(f, "LIGHT3"); lamp_on = 1; }                 /* the lamp out */
+        else {
+            fire_on = 0;                                 /* the stove out; and the refrigerator open too */
+            bake(f, "LIGHT4");
+            lit = 1; leaf_put(BF_LEAF, 2); bake(f, "LIGHT2"); lit = 0; fire_on = 1;
+        }
     }
     fprintf(f, "#define ASSET_LUX %d\nstatic const uint16_t ROOM_LUX[%d] = {%d, %d}, ROOM_QUADS[%d] = {%d, %d};\nstatic const uint8_t TEXTURES[%d][4096] = {\n", most, NROOM, lx[0], lx[1], NROOM, qn[0], qn[1], NTEX);
     for (int t = 0; t < NTEX; t++) { fprintf(f, "{"); if (t == T_FIRE) fprintf(f, "0"); else for (int i = 0; i < 4096; i++) fprintf(f, "%d,", tex[t][i]); fprintf(f, "},\n"); }
