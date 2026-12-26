@@ -299,3 +299,30 @@ shot z1.png
 expect settime 1
 wait 1200
 expect job 6
+# by hand: ten minutes short of the hour is near enough, and the faces are there to compare
+tap HOME
+wait 200
+turn SELECT 1
+wait 200
+tap PLAY
+wait 300
+expect at15.12.9.170 1
+wait 300
+expect grab6 1
+turn K2 10
+wait 3000
+expect note 1
+expect at24.4.18.90 1
+wait 300
+expect grab7 1
+wait 200
+shot y0.png
+expect settime 1
+turn K2 -1
+wait 100
+shot y1.png
+wait 900
+expect case 1
+expect job 6
+wait 1500
+shot y2.png

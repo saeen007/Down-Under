@@ -849,10 +849,11 @@ static void jobs(float dt)               /* has it done what the job asks */
             if (!set.learned) set.learned = set_dirty = 1;
             if (!case_st && g.job < J_CLOCK) job(J_CLOCK);
         }
-        {                                                /* the clock, at the hour on the note, for a moment */
+        {                                                /* the clock, near enough the hour on the note, for a moment */
             float d = g.clock - (float)(g.goal * 60);
-            g.right = fm_fabsf(d) < 6.0f && !case_st ? g.right + dt : 0.0f;
-            if (g.right > 0.7f) {
+            g.right = fm_fabsf(d) < 11.0f && !case_st ? g.right + dt : 0.0f;
+            if (g.right > 0.6f) {
+                g.clock = (float)(g.goal * 60);
                 loose_t *k = &lo[find(L_KEY)];
                 case_st = 1;
                 leaf_put(BF_CASE, 1);
@@ -1440,23 +1441,24 @@ static void marker(v3 p, uint16_t c)     /* the job, on the screen or at its edg
     }
 }
 
-/* the note, held up to the light: a clock drawn in ink */
-static void note_card(void)
+/* a clock face on a card: the note, held up to the light; or the tall clock's own, as large, to set beside it */
+static void clock_card(int32_t x, int32_t y, float minutes, uint16_t paper, uint16_t edge, const char *name)
 {
-    const int32_t x = 78, y = 84, w = 84, cx = 120, cy = 126;
+    const int32_t w = 84, cx = x + 42, cy = y + 42;
     const uint16_t ink = RGB(40, 34, 60);
-    float a = (float)g.goal * 0.5235988f;
+    float am = minutes * (6.2831853f / 60.0f), ah = minutes * (6.2831853f / 720.0f);
     int i;
-    cv_rect(x + 3, y + 3, w, w, C_BLACK);
-    cv_rect(x, y, w, w, RGB(236, 222, 184));
-    cv_rect(x, y + w - 9, w, 1, RGB(200, 184, 146));
+    cv_rect(x + 3, y + 3, w, w + 14, C_BLACK);
+    cv_rect(x - 2, y - 2, w + 4, w + 18, edge);
+    cv_rect(x, y, w, w + 14, paper);
     for (i = 0; i < 60; i++) {
         float b = (float)i * 0.1047198f, s = fm_sinf(b), c = fm_cosf(b);
-        cv_rect(cx + (int32_t)(32.0f * s + 32.5f) - 32, cy - (int32_t)(32.0f * c + 32.5f) + 32, 2, 2, ink);
-        if (i % 5 == 0) cv_rect(cx + (int32_t)(27.0f * s + 32.5f) - 32, cy - (int32_t)(27.0f * c + 32.5f) + 32, i % 15 ? 2 : 3, i % 15 ? 2 : 3, ink);
+        cv_rect(cx + (int32_t)(36.0f * s + 40.5f) - 40, cy - (int32_t)(36.0f * c + 40.5f) + 40, 2, 2, ink);
+        if (i % 5 == 0) cv_rect(cx + (int32_t)(31.0f * s + 40.5f) - 40, cy - (int32_t)(31.0f * c + 40.5f) + 40, i % 15 ? 2 : 4, i % 15 ? 2 : 4, ink);
     }
-    for (i = 0; i < 23; i++) cv_rect(cx, cy - i, 2, 1, ink);
-    for (i = 0; i < 16; i++) cv_rect(cx + (int32_t)((float)i * fm_sinf(a) + 32.5f) - 32, cy - (int32_t)((float)i * fm_cosf(a) + 32.5f) + 32, 3, 3, ink);
+    for (i = 0; i < 27; i++) cv_rect(cx + (int32_t)((float)i * fm_sinf(am) + 40.5f) - 40, cy - (int32_t)((float)i * fm_cosf(am) + 40.5f) + 40, 2, 2, ink);
+    for (i = 0; i < 17; i++) cv_rect(cx - 1 + (int32_t)((float)i * fm_sinf(ah) + 40.5f) - 40, cy - 1 - (int32_t)((float)i * fm_cosf(ah) + 40.5f) + 40, 4, 4, ink);
+    cv_text(cx - text_w(&FONT_XS, name) / 2, y + w - 1, &FONT_XS, name, ink);
 }
 
 static void hud(void)
@@ -1472,8 +1474,8 @@ static void hud(void)
         words(210, 185, &FONT_S, ">", RGB(255, 190, 100));
         mid(185, &FONT_S, FROM[g.start], RGB(255, 190, 100));
         b[0] = 0;
-        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); put(b, sizeof b, "  -  TEST 7"); }
-        else put(b, sizeof b, "SELECT: START - TEST 7");
+        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); put(b, sizeof b, "  -  TEST 8"); }
+        else put(b, sizeof b, "SELECT: START - TEST 8");
         mid(206, &FONT_XS, b, RGB(214, 206, 190));
     } else {
         const char *say = 0;
@@ -1523,7 +1525,10 @@ static void hud(void)
             mid(27, &FONT_M, g.msg[0], C_WHITE);
             mid(52, &FONT_S, g.msg[1], RGB(255, 200, 120));
         }
-        if (g.note && note_near(NOTE_READ)) note_card();
+        if (room == 0 && held.on && held.obj >= NLOOSE && fix_of(held.obj) == F_HAND) {
+            clock_card(g.note ? 28 : 78, 78, g.clock, RGB(236, 196, 104), g.right > 0.0f ? RGB(120, 255, 140) : RGB(120, 72, 24), "THE CLOCK");
+            if (g.note) clock_card(128, 78, (float)(g.goal * 60), RGB(236, 222, 184), RGB(150, 136, 100), "THE NOTE");
+        } else if (g.note && note_near(NOTE_READ)) clock_card(78, 78, (float)(g.goal * 60), RGB(236, 222, 184), RGB(150, 136, 100), "THE NOTE");
         for (int k = 1; k <= 4; k++) if (g.fade * 4.4f > (float)k) dim_rows(0, SCR);
         if (g.fade > 0.95f) dim_rows(0, SCR);
         if (g.st == ST_PAUSE) { dim_rows(100, 140); mid(108, &FONT_M, "PAUSED", C_WHITE); }
@@ -1717,7 +1722,7 @@ int app_expect(const char *what, int *got)
 {
 #ifdef PLAT_HOST
     struct { const char *n; int v; } E[] = {
-        {"state", g.st}, {"job", g.job}, {"held", held.on ? held.obj : -1}, {"tied", ntied}, {"aimobj", aim_obj}, {"hung", (int)(g.hung * 10.0f)}, {"keyy", find(L_KEY) < 0 ? -1 : (int)lo[find(L_KEY)].p.y}, {"lamp", g.lamp}, {"fire", g.fire}, {"water", (int)(g.water * 10.0f)}, {"note", g.note}, {"case", case_st}, {"clockok", (int)g.clock == g.goal * 60}, {"has_block", find(L_BLOCK) >= 0}, {"woolx", (int)lo[L_WOOL].p.x}, {"ring", g.ring}, {"mode", spid.mode}, {"steps", (int)spid.steps},
+        {"state", g.st}, {"job", g.job}, {"held", held.on ? held.obj : -1}, {"tied", ntied}, {"aimobj", aim_obj}, {"hung", (int)(g.hung * 10.0f)}, {"keyy", find(L_KEY) < 0 ? -1 : (int)lo[find(L_KEY)].p.y}, {"lamp", g.lamp}, {"fire", g.fire}, {"water", (int)(g.water * 10.0f)}, {"note", g.note}, {"case", case_st}, {"goal", g.goal}, {"minutes", (int)g.clock}, {"clockok", (int)g.clock == g.goal * 60}, {"has_block", find(L_BLOCK) >= 0}, {"woolx", (int)lo[L_WOOL].p.x}, {"ring", g.ring}, {"mode", spid.mode}, {"steps", (int)spid.steps},
         {"x", (int)spid.p.x}, {"y", (int)spid.p.y}, {"z", (int)spid.p.z}, {"nx", (int)(spid.n.x * 1.01f)}, {"ny", (int)(spid.n.y * 1.01f)}, {"nz", (int)(spid.n.z * 1.01f)},
         {"quads", nquads == (int)ROOM_QUADS[room] && nlux == (int)ROOM_LUX[room]}, {"room", room}, {"leaf", leaf_st}, {"eaten", g.eaten}, {"load", (int)(g.load * 10.0f)}, {"start", g.start}, {"slots", nslot}, {"trips", host_trips}, {"moth", mo.st}, {"fast", set.fast}, {"drawn", (int)eng.drawn}, {"kpx_most", (int)host_kpx}, {"kpx_mean", host_n ? host_sum / host_n : 0}, {"stray", host_stray}, {"stuck", host_stuck},
     };
