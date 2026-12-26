@@ -275,13 +275,17 @@ expect job 0
 expect at15.12.9.170 1
 wait 300
 expect grab6 1
-turn K2 40
-wait 100
+turn K2 5
+wait 60
 expect lamp 0
 expect at19.4.14.200 1
 wait 5000
 expect note 0
 shot z2.png
+expect at20.4.9.180 1
+wait 200
+expect note 0
+shot z3.png
 expect at15.12.9.170 1
 wait 100
 shot z0.png
