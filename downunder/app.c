@@ -806,12 +806,16 @@ static void hints(float dt)              /* no headway for a while: a word */
     if (g.stuck < 70.0f)
         return;
     g.stuck = 0.0f;
-    if (g.job == J_MOTH) h = "THE LAMP HAS A CORD";
+    if (g.job < J_MOTH) h = "FOLLOW THE YELLOW MARK";
+    else if (g.job == J_MOTH) h = "THE LAMP HAS A CORD";
     else if (g.job == J_CLOCK) h = "GRAB A HAND, TURN K2";
     else if (g.job == J_KEY) h = "TIE IT OVER THE DOOR";
     else if (g.job == J_FRIDGE) h = g.fire ? "THE KETTLE IS FULL OF WATER" : !g.drain ? "THE SINK HAS A PLUG CHAIN" : "BRING THE TOY BLOCK ACROSS";
     if (h) app_say("HINT", h);
 }
+
+#define NOTE_READ 4.6f                   /* from how near the note can be read, once the moth has left it */
+static int note_near(float r) { return room == 0 && len(vsub(NOTE, spid.p)) < r && len(vsub(mo.p, NOTE)) > 4.0f; }
 
 static void jobs(float dt)               /* has it done what the job asks */
 {
@@ -839,10 +843,11 @@ static void jobs(float dt)               /* has it done what the job asks */
                 done(J_DOOR);
             }
         }
-        if (!g.note && g.job >= J_MOTH && len(vsub(NOTE, spid.p)) < 3.2f && len(vsub(mo.p, NOTE)) > 4.0f) {
+        if (!g.note && note_near(NOTE_READ)) {           /* whatever the job was: who gets here needs no more lessons */
             g.note = 1;
             chime();
-            if (!case_st) job(J_CLOCK);
+            if (!set.learned) set.learned = set_dirty = 1;
+            if (!case_st && g.job < J_CLOCK) job(J_CLOCK);
         }
         {                                                /* the clock, at the hour on the note, for a moment */
             float d = g.clock - (float)(g.goal * 60);
@@ -1467,8 +1472,8 @@ static void hud(void)
         words(210, 185, &FONT_S, ">", RGB(255, 190, 100));
         mid(185, &FONT_S, FROM[g.start], RGB(255, 190, 100));
         b[0] = 0;
-        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); put(b, sizeof b, "  -  TEST 6"); }
-        else put(b, sizeof b, "SELECT: START - TEST 6");
+        if (set.best) { char *e; put(b, sizeof b, "BEST TIME "); e = num(b + 10, set.best / 10u); *e++ = '.'; num(e, set.best % 10u); put(b, sizeof b, "  -  TEST 7"); }
+        else put(b, sizeof b, "SELECT: START - TEST 7");
         mid(206, &FONT_XS, b, RGB(214, 206, 190));
     } else {
         const char *say = 0;
@@ -1485,6 +1490,7 @@ static void hud(void)
         if (spid.mode != M_WALK) ;
         else if (held.on && held.obj >= NLOOSE) say = fix_of(held.obj) == F_HAND ? "K2: TURN THE HANDS   CUT: LET GO" : "K2: PULL   CUT: LET GO";
         else if (held.on) say = lo[held.obj].mass > 5.0f ? "K2: GO TO IT   CUT: LET GO" : "WEB: TIE IT THERE   K2: REEL   CUT: LET GO";
+        else if (!g.note && note_near(12.0f)) say = "A NOTE! COME CLOSER TO READ IT";
         else if (aim_obj >= NLOOSE) { static const char *const F[4] = {"WEB: THE LAMP'S CORD", "WEB: THE CLOCK'S HAND", "WEB: THE KETTLE", "WEB: THE PLUG'S CHAIN"}; say = F[fix_of(aim_obj)]; }
         else if (aim_obj >= 0) say = "WEB: GRAB IT";
         else if (ntied) say = "WEB: SWING THERE   K2: HOIST   CUT: DROP";
@@ -1517,7 +1523,7 @@ static void hud(void)
             mid(27, &FONT_M, g.msg[0], C_WHITE);
             mid(52, &FONT_S, g.msg[1], RGB(255, 200, 120));
         }
-        if (room == 0 && g.note && len(vsub(NOTE, spid.p)) < 3.2f && len(vsub(mo.p, NOTE)) > 4.0f) note_card();
+        if (g.note && note_near(NOTE_READ)) note_card();
         for (int k = 1; k <= 4; k++) if (g.fade * 4.4f > (float)k) dim_rows(0, SCR);
         if (g.fade > 0.95f) dim_rows(0, SCR);
         if (g.st == ST_PAUSE) { dim_rows(100, 140); mid(108, &FONT_M, "PAUSED", C_WHITE); }

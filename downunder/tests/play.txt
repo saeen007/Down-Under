@@ -263,3 +263,35 @@ key 0 up
 expect ring 1
 expect stray 0
 expect stuck 0
+# out of order: straight to the note in the middle of the first lesson, then the clock
+tap HOME
+wait 200
+turn SELECT -1
+wait 200
+expect start 0
+tap PLAY
+wait 300
+expect job 0
+expect at15.12.9.170 1
+wait 300
+expect grab6 1
+turn K2 40
+wait 100
+expect lamp 0
+expect at19.4.14.200 1
+wait 5000
+expect note 0
+shot z2.png
+expect at15.12.9.170 1
+wait 100
+shot z0.png
+key 0 down
+wait 400
+key 0 up
+wait 300
+expect note 1
+expect job 5
+shot z1.png
+expect settime 1
+wait 1200
+expect job 6
